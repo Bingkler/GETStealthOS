@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.1 核心内核 (Kernel)
+-- Stealth OS v10.2 核心内核 (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -136,6 +136,19 @@ local function loadCfg()
                 end
                 return
             end
+        end
+    end
+    if fs.exists("stealth_install_lang.dat") then
+        local lf = fs.open("stealth_install_lang.dat", "r")
+        local code = lf and (lf.readAll() or ""):match("^%s*(.-)%s*$") or nil
+        if lf then lf.close() end
+        pcall(fs.delete, "stealth_install_lang.dat")
+        if code and LANG.DICT[code] then
+            S.cfg.lang = code
+            S.cfg.langSet = true
+            S.setupLang = false
+            saveCfg()
+            return
         end
     end
     S.setupLang = true
@@ -521,7 +534,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.1 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.2 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 

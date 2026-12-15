@@ -16,7 +16,9 @@ local st = {
 
 return {
     id = "devices",
-    version = "10.0.0",
+    version = "10.2.0",
+    author = "StealthOS",
+    description = function(ctx) return ctx.tr("desc_devices") end,
     localOnly = true,
     order = 70,
     system = true,

@@ -1,61 +1,277 @@
 -- ==========================================
--- Stealth OS App: 应用商店与云端配置 (/apps/store.lua)
--- 负责：查看/热重载/卸载插件、连接 Cloudflare 拉取商店清单与一键安装、公网连通性测试
+-- Stealth OS App: 官方应用商店 v10.2 (/apps/store.lua)
+-- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
+-- 功能：
+--   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
+--   2. [云端] 拉取官方商店清单，点选查看详情与介绍并一键安装/更新
+--   3. [连接] 一键检测 MC HTTP、官方 API、官方商店、装机镜像连通性与延迟
 -- ==========================================
 
+local OFFICIAL_API    = "https://api.stealthos.tech"
+local OFFICIAL_GET    = "https://get.stealthos.tech"
+local OFFICIAL_STORE  = OFFICIAL_API .. "/store/index.json"
+local OFFICIAL_HEALTH = OFFICIAL_API .. "/health"
+local OFFICIAL_MIRROR = OFFICIAL_GET .. "/install.lua"
+
 local st = {
-    tab = "local",      -- "local" | "cloud" | "url"
+    tab = "local",        -- "local" | "cloud" | "check"
     locPage = 1,
     cldPage = 1,
-    selLocalId = nil,
+    selLocalId = nil,     -- 本地详情页选中的应用 ID
+    selCloudItem = nil,   -- 云端详情页选中的条目
+    detailScroll = 0,
     confirmUn = nil,
     confirmUntil = 0,
     cloudApps = {},
-    urlInput = "",
+    diag = {
+        tested = false,
+        http = nil,       -- { ok, text }
+        api = nil,
+        store = nil,
+        mirror = nil
+    },
     status = { ok = true, msg = "" }
 }
+
+local function isOfficialUrl(url)
+    if type(url) ~= "string" then return false end
+    local low = string.lower(url)
+    return low:find("^https://get%.stealthos%.tech/") ~= nil
+        or low:find("^https://api%.stealthos%.tech/") ~= nil
+end
+
+local function resolveAppDesc(ctx, app, cloudItem)
+    if app and app.description then
+        if type(app.description) == "function" then
+            local ok, txt = pcall(app.description, ctx)
+            if ok and type(txt) == "string" and txt ~= "" then return txt end
+        elseif type(app.description) == "string" and app.description ~= "" then
+            return app.description
+        end
+    end
+    if cloudItem and type(cloudItem.description) == "string" and cloudItem.description ~= "" then
+        return cloudItem.description
+    end
+    return ctx.tr("st_no_desc")
+end
+
+local function fetchStore(ctx)
+    if not ctx.net.httpEnabled() then
+        st.status = { ok = false, msg = ctx.tr("st_no_http") }
+        return
+    end
+    st.status = { ok = true, msg = ctx.tr("st_fetching") }
+    ctx.redraw()
+
+    local ok, _, data = ctx.net.httpGetJson(OFFICIAL_STORE)
+    if not ok then
+        st.status = { ok = false, msg = ctx.tr("st_fetch_err", tostring(data)) }
+        return
+    end
+    if type(data.apps) ~= "table" then
+        st.status = { ok = false, msg = ctx.tr("st_bad_json") }
+        return
+    end
+    st.cloudApps = data.apps
+    st.cldPage = 1
+    st.status = { ok = true, msg = string.format("OK (%d)", #st.cloudApps) }
+end
+
+local function installCloudItem(ctx, item)
+    if not item or type(item.id) ~= "string" then return end
+    local url = tostring(item.url or "")
+    if not url:find("^https?://") then
+        url = OFFICIAL_GET .. "/" .. url:gsub("^/+", "")
+    end
+    if not isOfficialUrl(url) then
+        st.status = { ok = false, msg = ctx.tr("st_bad_host") }
+        return
+    end
+    st.status = { ok = true, msg = ctx.tr("st_dl_ing", item.id) }
+    ctx.redraw()
+    local ok, _, body = ctx.net.httpGet(url)
+    if not ok then
+        st.status = { ok = false, msg = ctx.tr("st_dl_err", tostring(body)) }
+        return
+    end
+    local iok, ierr = ctx.apps.installCode(item.id, body)
+    if iok then
+        st.status = { ok = true, msg = ctx.tr("st_dl_ok", item.id) }
+    else
+        st.status = { ok = false, msg = ctx.tr("st_dl_err", tostring(ierr)) }
+    end
+end
+
+local function runDiagnostics(ctx)
+    st.diag.tested = true
+    st.diag.http = nil
+    st.diag.api = nil
+    st.diag.store = nil
+    st.diag.mirror = nil
+    st.status = { ok = true, msg = ctx.tr("st_chk_running") }
+    ctx.redraw()
+
+    if not ctx.net.httpEnabled() then
+        st.diag.http   = { ok = false, text = ctx.tr("off") }
+        st.diag.api    = { ok = false, text = "--" }
+        st.diag.store  = { ok = false, text = "--" }
+        st.diag.mirror = { ok = false, text = "--" }
+        st.status = { ok = false, msg = ctx.tr("st_no_http") }
+        return
+    end
+
+    st.diag.http = { ok = true, text = ctx.tr("on") }
+    ctx.redraw()
+
+    local allOk = true
+
+    local ok1, code1, _, ms1 = ctx.net.httpGetJson(OFFICIAL_HEALTH)
+    if ok1 then
+        st.diag.api = { ok = true, text = string.format("OK %dms", ms1 or 0) }
+    else
+        allOk = false
+        st.diag.api = { ok = false, text = (code1 and code1 > 0) and ("HTTP " .. code1) or "FAIL" }
+    end
+    ctx.redraw()
+
+    local ok2, code2, data2, ms2 = ctx.net.httpGetJson(OFFICIAL_STORE)
+    if ok2 and type(data2.apps) == "table" then
+        st.cloudApps = data2.apps
+        st.diag.store = { ok = true, text = string.format("OK(%d) %dms", #data2.apps, ms2 or 0) }
+    else
+        allOk = false
+        st.diag.store = { ok = false, text = (code2 and code2 > 0) and ("HTTP " .. code2) or "FAIL" }
+    end
+    ctx.redraw()
+
+    local ok3, code3, _, ms3 = ctx.net.httpGet(OFFICIAL_MIRROR)
+    if ok3 then
+        st.diag.mirror = { ok = true, text = string.format("OK %dms", ms3 or 0) }
+    else
+        allOk = false
+        st.diag.mirror = { ok = false, text = (code3 and code3 > 0) and ("HTTP " .. code3) or "FAIL" }
+    end
+
+    st.status = { ok = allOk, msg = ctx.tr(allOk and "st_chk_done" or "st_chk_some_fail") }
+end
 
 local function renderTabs(ctx)
     local ui = ctx.ui
     local w = ui.w
     local tw3 = math.floor((w - 4) / 3)
     for i, tb in ipairs({
-        { "local", ctx.tr("st_tab_loc"), colors.cyan, colors.black },
-        { "cloud", ctx.tr("st_tab_cld"), colors.lime, colors.black },
-        { "url",   ctx.tr("st_tab_url"), colors.orange, colors.black }
+        { "local", ctx.tr("st_tab_loc"), colors.cyan,   colors.black },
+        { "cloud", ctx.tr("st_tab_cld"), colors.lime,   colors.black },
+        { "check", ctx.tr("st_tab_chk"), colors.orange, colors.black }
     }) do
         local on = (st.tab == tb[1])
         ui.btn(2 + (i - 1) * (tw3 + 1), 2, ui.center(tb[2], tw3), on and tb[3] or colors.gray, on and tb[4] or colors.white, "st_tab", tb[1])
     end
 end
 
-local function renderLocal(ctx)
+local function renderDescLines(ctx, descStr, topY, botY)
+    local ui = ctx.ui
+    local b, w = ui.buf, ui.w
+    local ls = {}
+    ui.pushWrapped(ls, "", descStr, colors.white, w - 2)
+    local maxRows = math.max(1, botY - topY + 1)
+    local maxScroll = math.max(0, #ls - maxRows)
+    if st.detailScroll > maxScroll then st.detailScroll = maxScroll end
+    if st.detailScroll < 0 then st.detailScroll = 0 end
+
+    for r = 0, maxRows - 1 do
+        local row = ls[st.detailScroll + r + 1]
+        if not row then break end
+        b.setCursorPos(2, topY + r)
+        b.setTextColor(row.color)
+        b.write(ui.clip(row.text, w - 2))
+    end
+    return maxScroll
+end
+
+local function renderLocalDetail(ctx, app)
     local ui = ctx.ui
     local b, w, h = ui.buf, ui.w, ui.h
+    local okT, tStr = pcall(app.title, ctx)
+    local titleStr = (okT and tStr) or app.id
+    local tag = app.system and ctx.tr("st_sys") or ctx.tr("st_3rd")
+    local author = tostring(app.author or "StealthOS")
 
-    if st.selLocalId then
-        local app = ctx.apps.get(st.selLocalId)
-        if not app then
-            st.selLocalId = nil
+    b.setCursorPos(2, 2) b.setTextColor(colors.yellow) b.write(ui.clip(titleStr, w - 2))
+    b.setCursorPos(2, 3) b.setTextColor(colors.cyan)   b.write(ui.clip("ID:" .. app.id .. " v" .. tostring(app.version or "1.0"), w - 2))
+    b.setCursorPos(2, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(ctx.tr("st_type") .. tag .. " | " .. author, w - 2))
+    b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
+
+    local desc = resolveAppDesc(ctx, app, nil)
+    local maxScroll = renderDescLines(ctx, desc, 7, h - 5)
+
+    -- 操作按钮行 (h - 3)
+    local actY = h - 3
+    local canOpen = (app.id ~= "store") and ctx.apps.canAccess(ctx, app)
+    if not app.system then
+        local cf = (st.confirmUn == app.id)
+        local bw = math.floor((w - 3) / 2)
+        if canOpen then
+            ui.btn(2, actY, ui.center(ctx.tr("st_open_app"), bw), colors.lime, colors.black, "st_open_target", app.id)
+            ui.btn(3 + bw, actY, ui.center(ctx.tr(cf and "st_cfm_un" or "st_uninst"), bw),
+                cf and colors.yellow or colors.red, cf and colors.black or colors.white, "st_uninst", app.id)
         else
-            local okT, tStr = pcall(app.title, ctx)
-            b.setCursorPos(2, 4) b.setTextColor(colors.yellow) b.write(ui.clip((okT and tStr) or app.id, w - 2))
-            b.setCursorPos(2, 5) b.setTextColor(colors.lightGray) b.write("ID: " .. app.id)
-            b.setCursorPos(2, 6) b.setTextColor(colors.cyan) b.write("Ver: v" .. tostring(app.version or "1.0"))
-            b.setCursorPos(2, 7) b.setTextColor(colors.lightGray) b.write(ui.clip(tostring(app._file or ""), w - 2))
-
-            if app.system then
-                b.setCursorPos(2, 10) b.setTextColor(colors.gray) b.write(ui.clip(ctx.tr("st_sys_prot"), w - 2))
-            else
-                local cf = (st.confirmUn == app.id)
-                ui.btn(2, 10, ui.center(ctx.tr(cf and "st_cfm_un" or "st_uninst"), w - 2),
-                    cf and colors.yellow or colors.red, cf and colors.black or colors.white, "st_uninst", app.id)
-            end
-            ui.btn(2, 13, ui.center(ctx.tr("back"), w - 2), colors.blue, colors.white, "st_loc_back", nil)
-            return
+            ui.btn(2, actY, ui.center(ctx.tr(cf and "st_cfm_un" or "st_uninst"), w - 2),
+                cf and colors.yellow or colors.red, cf and colors.black or colors.white, "st_uninst", app.id)
         end
+    elseif canOpen then
+        ui.btn(2, actY, ui.center(ctx.tr("st_open_app"), w - 2), colors.lime, colors.black, "st_open_target", app.id)
+    else
+        b.setCursorPos(2, actY) b.setTextColor(colors.gray) b.write(ui.clip(ctx.tr("st_sys_prot"), w - 2))
     end
 
+    -- 翻页滚动按钮（如果介绍超过可视区）
+    if maxScroll > 0 then
+        local ul, dl = " " .. ctx.tr("up") .. " ", " " .. ctx.tr("dn") .. " "
+        ui.btn(w - ui.ulen(dl) + 1, 6, dl, st.detailScroll < maxScroll and colors.lightBlue or colors.gray, colors.black, "st_det_dn", nil)
+        ui.btn(w - ui.ulen(dl) - ui.ulen(ul), 6, ul, st.detailScroll > 0 and colors.lightBlue or colors.gray, colors.black, "st_det_up", nil)
+    end
+end
+
+local function renderCloudDetail(ctx, item)
+    local ui = ctx.ui
+    local b, w, h = ui.buf, ui.w, ui.h
+    local installed = ctx.apps.get(item.id)
+    local author = tostring(item.author or "StealthOS")
+
+    b.setCursorPos(2, 2) b.setTextColor(colors.yellow) b.write(ui.clip(tostring(item.name or item.id), w - 2))
+    local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
+    if installed then verLine = verLine .. " | " .. ctx.tr("st_loc_ver") .. tostring(installed.version or "?") end
+    b.setCursorPos(2, 3) b.setTextColor(colors.cyan)      b.write(ui.clip(verLine, w - 2))
+    b.setCursorPos(2, 4) b.setTextColor(colors.lightGray) b.write(ui.clip("ID:" .. tostring(item.id) .. " | " .. author, w - 2))
+    b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
+
+    local desc = resolveAppDesc(ctx, installed, item)
+    local maxScroll = renderDescLines(ctx, desc, 7, h - 5)
+
+    local actY = h - 3
+    if not installed then
+        ui.btn(2, actY, ui.center(ctx.tr("st_install"), w - 2), colors.lime, colors.black, "st_dl_app", item)
+    elseif tostring(installed.version) ~= tostring(item.version) then
+        local bw = math.floor((w - 3) / 2)
+        ui.btn(2,      actY, ui.center(ctx.tr("st_update"),   bw), colors.yellow, colors.black, "st_dl_app",      item)
+        ui.btn(3 + bw, actY, ui.center(ctx.tr("st_open_app"), bw), colors.lime,   colors.black, "st_open_target", item.id)
+    else
+        local bw = math.floor((w - 3) / 2)
+        ui.btn(2,      actY, ui.center(ctx.tr("st_open_app"),     bw), colors.lime, colors.black, "st_open_target", item.id)
+        ui.btn(3 + bw, actY, ui.center(ctx.tr("st_installed_up"), bw), colors.gray, colors.white, "st_dl_app",      item)
+    end
+
+    if maxScroll > 0 then
+        local ul, dl = " " .. ctx.tr("up") .. " ", " " .. ctx.tr("dn") .. " "
+        ui.btn(w - ui.ulen(dl) + 1, 6, dl, st.detailScroll < maxScroll and colors.lightBlue or colors.gray, colors.black, "st_det_dn", nil)
+        ui.btn(w - ui.ulen(dl) - ui.ulen(ul), 6, ul, st.detailScroll > 0 and colors.lightBlue or colors.gray, colors.black, "st_det_up", nil)
+    end
+end
+
+local function renderLocalList(ctx)
+    local ui = ctx.ui
+    local b, w, h = ui.buf, ui.w, ui.h
     local list = ctx.apps.list
     local top, per = 4, math.max(1, (h - 4) - 4 + 1)
     local tot = math.max(1, math.ceil(#list / per))
@@ -89,17 +305,11 @@ local function renderLocal(ctx)
     end
 end
 
-local function renderCloud(ctx)
+local function renderCloudList(ctx)
     local ui = ctx.ui
     local b, w, h = ui.buf, ui.w, ui.h
-
     if not ctx.net.httpEnabled() then
         b.setCursorPos(2, 5) b.setTextColor(colors.red) b.write(ui.clip(ctx.tr("st_no_http"), w - 2))
-        return
-    end
-    if not ctx.cfg.cloudUrl or ctx.cfg.cloudUrl == "" then
-        b.setCursorPos(2, 5) b.setTextColor(colors.yellow) b.write(ui.clip(ctx.tr("st_no_url"), w - 2))
-        ui.btn(2, 8, ui.center("-> " .. ctx.tr("st_tab_url"), w - 2), colors.orange, colors.black, "st_tab", "url")
         return
     end
 
@@ -130,7 +340,9 @@ local function renderCloud(ctx)
         local aw = ui.ulen(actLbl)
         b.setCursorPos(1, y) b.setTextColor(colors.white)
         b.write(ui.clip(tostring(item.name or item.id), w - aw - 1))
-        ui.btn(w - aw + 1, y, actLbl, actBg, actFg, "st_dl_app", item)
+        -- 点名称区域进详情页，点右侧按钮直接安装/更新或进详情
+        ui.addHit(1, w - aw, y, y, "st_cld_pick", item)
+        ui.btn(w - aw + 1, y, actLbl, actBg, actFg, "st_cld_pick", item)
     end
 
     if tot > 1 then
@@ -142,73 +354,47 @@ local function renderCloud(ctx)
     end
 end
 
-local function renderUrl(ctx)
+local function renderCheck(ctx)
     local ui = ctx.ui
-    local b, w = ui.buf, ui.w
+    local b, w, h = ui.buf, ui.w, ui.h
 
-    b.setCursorPos(2, 4) b.setTextColor(colors.yellow) b.write(ui.clip(ctx.tr("st_url_hint"), w - 2))
-    local boxW = w - 2
-    local txt = st.urlInput
-    if ui.ulen(txt) > boxW - 2 then
-        txt = ".." .. txt:sub(-(boxW - 4))
+    b.setCursorPos(2, 4) b.setTextColor(colors.cyan) b.write(ui.clip(ctx.tr("st_official_only"), w - 2))
+
+    local rows = {
+        { lbl = ctx.tr("st_chk_http"),   res = st.diag.http },
+        { lbl = ctx.tr("st_chk_api"),    res = st.diag.api },
+        { lbl = ctx.tr("st_chk_store"),  res = st.diag.store },
+        { lbl = ctx.tr("st_chk_mirror"), res = st.diag.mirror }
+    }
+    for i, r in ipairs(rows) do
+        local y = 5 + i * 2 - 1
+        b.setCursorPos(2, y) b.setTextColor(colors.lightGray) b.write(ui.clip(r.lbl, 12))
+        local txt = r.res and r.res.text or (st.diag.tested and "..." or "--")
+        local col = (not r.res) and colors.gray or (r.res.ok and colors.lime or colors.red)
+        b.setCursorPos(w - ui.ulen(txt), y) b.setTextColor(col) b.write(txt)
     end
-    local line = " " .. txt .. "_"
-    b.setCursorPos(2, 5) b.setBackgroundColor(colors.gray) b.setTextColor(colors.white)
-    b.write(line .. string.rep(" ", math.max(0, boxW - ui.ulen(line))))
-    b.setBackgroundColor(colors.black)
 
-    b.setCursorPos(2, 6) b.setTextColor(colors.gray) b.write(ui.clip("e.g. https://os.xxx.com", w - 2))
-
-    local bw = math.floor((w - 3) / 2)
-    ui.btn(2,      8, ui.center(ctx.tr("clr"), bw),  colors.orange, colors.black, "st_url_clr", nil)
-    ui.btn(3 + bw, 8, ui.center(ctx.tr("save"), bw), colors.lime,   colors.black, "st_url_save", nil)
-
-    ui.btn(2, 10, ui.center("https://", w - 2), colors.gray, colors.white, "st_url_https", nil)
-    ui.btn(2, 12, ui.center(ctx.tr("st_test_btn"), w - 2), colors.cyan, colors.black, "st_test", nil)
-end
-
-local function fetchStore(ctx)
-    if not ctx.net.httpEnabled() then
-        st.status = { ok = false, msg = ctx.tr("st_no_http") }
-        return
-    end
-    local base = ctx.net.cleanBaseUrl(ctx.cfg.cloudUrl)
-    if base == "" then
-        st.status = { ok = false, msg = ctx.tr("st_no_url") }
-        return
-    end
-    st.status = { ok = true, msg = ctx.tr("st_fetching") }
-    ctx.redraw()
-
-    local ok, _, data = ctx.net.httpGetJson(base .. "/store/index.json")
-    if not ok then
-        st.status = { ok = false, msg = ctx.tr("st_fetch_err", tostring(data)) }
-        return
-    end
-    if type(data.apps) ~= "table" then
-        st.status = { ok = false, msg = ctx.tr("st_bad_json") }
-        return
-    end
-    st.cloudApps = data.apps
-    st.cldPage = 1
-    st.status = { ok = true, msg = string.format("OK (%d)", #st.cloudApps) }
+    ui.btn(2, h - 3, ui.center(ctx.tr("st_chk_run"), w - 2), colors.lime, colors.black, "st_run_diag", nil)
 end
 
 return {
     id = "store",
-    version = "10.0.0",
+    version = "10.2.0",
     order = 60,
     system = true,
-    authKey = nil, -- 所有已激活设备均可访问
+    author = "StealthOS",
+    authKey = nil,
     icon = { glyph = "[+]", bg = colors.lightBlue, iconFg = colors.white, titleFg = colors.black, subFg = colors.white },
     title = function(ctx) return ctx.tr("app_store") end,
     subtitle = function(ctx) return ctx.tr("sub_store") end,
+    description = function(ctx) return ctx.tr("desc_store") end,
     serverMode = function() return "desktop", nil end,
-    onOpen = function(ctx)
+    onOpen = function()
         st.tab = "local"
         st.selLocalId = nil
+        st.selCloudItem = nil
+        st.detailScroll = 0
         st.confirmUn = nil
-        st.urlInput = (ctx.cfg.cloudUrl and ctx.cfg.cloudUrl ~= "") and ctx.cfg.cloudUrl or "https://api.stealthos.tech"
         st.status = { ok = true, msg = "" }
     end,
     render = function(ctx)
@@ -216,33 +402,52 @@ return {
         local b, w, h = ui.buf, ui.w, ui.h
         if st.confirmUn and ctx.now() > st.confirmUntil then st.confirmUn = nil end
 
-        ui.header(ctx, ctx.tr("st_title"), colors.lightBlue, colors.black, true)
-        renderTabs(ctx)
+        local inDetail = (st.selLocalId ~= nil) or (st.selCloudItem ~= nil)
+        ui.header(ctx, ctx.tr(inDetail and "st_detail_t" or "st_title"), colors.lightBlue, colors.black, true)
 
-        if st.tab == "local" then renderLocal(ctx)
-        elseif st.tab == "cloud" then renderCloud(ctx)
-        else renderUrl(ctx) end
+        if st.selLocalId then
+            local app = ctx.apps.get(st.selLocalId)
+            if not app then st.selLocalId = nil else renderLocalDetail(ctx, app) end
+        elseif st.selCloudItem then
+            renderCloudDetail(ctx, st.selCloudItem)
+        else
+            renderTabs(ctx)
+            if st.tab == "local" then renderLocalList(ctx)
+            elseif st.tab == "cloud" then renderCloudList(ctx)
+            else renderCheck(ctx) end
+        end
 
         b.setCursorPos(1, h - 1)
         b.setTextColor(st.status.ok and colors.lime or colors.red)
-        b.write(ui.clip(st.status.msg or "", w))
+        b.write(ui.clip(st.status.msg ~= "" and st.status.msg or (st.tab == "check" and not st.diag.tested and ctx.tr("st_chk_wait") or ""), w))
 
         ui.footerBar(colors.gray)
-        ui.btn(1, h, " " .. ctx.tr("home") .. " ", colors.red, colors.white, "sys_go_home", nil)
+        if inDetail then
+            ui.btn(1, h, " " .. ctx.tr("back") .. " ", colors.red, colors.white, "st_det_back", nil)
+            local hl = " " .. ctx.tr("home") .. " "
+            ui.btn(w - ui.ulen(hl) + 1, h, hl, colors.blue, colors.white, "sys_go_home", nil)
+        else
+            ui.btn(1, h, " " .. ctx.tr("home") .. " ", colors.red, colors.white, "sys_go_home", nil)
+        end
     end,
     onClick = function(ctx, hb)
         local k, v = hb.kind, hb.val
         if k == "st_tab" then
-            st.tab, st.selLocalId, st.confirmUn = v, nil, nil
-            if v == "url" then st.urlInput = (ctx.cfg.cloudUrl and ctx.cfg.cloudUrl ~= "") and ctx.cfg.cloudUrl or "https://api.stealthos.tech" end
-            if v == "cloud" and #st.cloudApps == 0 and ctx.cfg.cloudUrl ~= "" then
-                fetchStore(ctx)
-            end
+            st.tab, st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = v, nil, nil, 0, nil
+            st.status = { ok = true, msg = "" }
+            if v == "cloud" and #st.cloudApps == 0 then fetchStore(ctx) end
+            if v == "check" and not st.diag.tested then runDiagnostics(ctx) end
             return true
-        elseif k == "st_loc_pick" then st.selLocalId, st.confirmUn = v, nil return true
-        elseif k == "st_loc_back" then st.selLocalId, st.confirmUn = nil, nil return true
+        elseif k == "st_loc_pick" then st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = v, nil, 0, nil return true
+        elseif k == "st_cld_pick" then st.selCloudItem, st.selLocalId, st.detailScroll, st.confirmUn = v, nil, 0, nil return true
+        elseif k == "st_det_back" then st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = nil, nil, 0, nil return true
+        elseif k == "st_det_up" then st.detailScroll = math.max(0, st.detailScroll - 2) return true
+        elseif k == "st_det_dn" then st.detailScroll = st.detailScroll + 2 return true
+        elseif k == "st_open_target" then ctx.openApp(v) return true
         elseif k == "st_loc_prev" then st.locPage = math.max(1, st.locPage - 1) return true
         elseif k == "st_loc_next" then st.locPage = st.locPage + 1 return true
+        elseif k == "st_cld_prev" then st.cldPage = math.max(1, st.cldPage - 1) return true
+        elseif k == "st_cld_next" then st.cldPage = st.cldPage + 1 return true
         elseif k == "st_rescan" then
             local cnt = ctx.apps.reloadAll("store")
             st.status = { ok = true, msg = ctx.tr("st_rescan_ok", cnt) }
@@ -262,84 +467,16 @@ return {
                 end
             end
             return true
-        elseif k == "st_cld_prev" then st.cldPage = math.max(1, st.cldPage - 1) return true
-        elseif k == "st_cld_next" then st.cldPage = st.cldPage + 1 return true
-        elseif k == "st_fetch" then
-            fetchStore(ctx)
-            return true
-        elseif k == "st_dl_app" then
-            local url = tostring(v.url or "")
-            if not url:find("^https?://") then
-                local base = ctx.net.cleanBaseUrl(ctx.cfg.cloudUrl)
-                url = base .. "/" .. url:gsub("^/+", "")
-            end
-            st.status = { ok = true, msg = ctx.tr("st_dl_ing", v.id) }
-            ctx.redraw()
-            local ok, _, body = ctx.net.httpGet(url)
-            if not ok then
-                st.status = { ok = false, msg = ctx.tr("st_dl_err", tostring(body)) }
-                return true
-            end
-            local iok, ierr = ctx.apps.installCode(v.id, body)
-            if iok then
-                st.status = { ok = true, msg = ctx.tr("st_dl_ok", v.id) }
-            else
-                st.status = { ok = false, msg = ctx.tr("st_dl_err", tostring(ierr)) }
-            end
-            return true
-        elseif k == "st_url_clr" then st.urlInput = "" return true
-        elseif k == "st_url_https" then
-            if not st.urlInput:find("^https?://") then st.urlInput = "https://" .. st.urlInput end
-            return true
-        elseif k == "st_url_save" then
-            ctx.cfg.cloudUrl = ctx.net.cleanBaseUrl(st.urlInput)
-            st.urlInput = ctx.cfg.cloudUrl
-            ctx.saveCfg()
-            st.status = { ok = true, msg = ctx.tr("st_url_saved") }
-            return true
-        elseif k == "st_test" then
-            if not ctx.net.httpEnabled() then
-                st.status = { ok = false, msg = ctx.tr("st_no_http") }
-                return true
-            end
-            local base = ctx.net.cleanBaseUrl(st.urlInput)
-            local target = (base ~= "") and (base .. "/health") or "https://api.frankfurter.app/latest"
-            st.status = { ok = true, msg = ctx.tr("st_testing") }
-            ctx.redraw()
-            local ok, code, err, ms = ctx.net.httpGet(target)
-            if ok then
-                st.status = { ok = true, msg = ctx.tr("st_test_ok", code, ms) }
-            else
-                st.status = { ok = false, msg = ctx.tr("st_test_fail", tostring(err)) }
-            end
-            return true
-        end
-        return false
-    end,
-    onChar = function(_, ch)
-        if st.tab == "url" and ch:match("^[%w%-%._~:/%?#@!$&'%(%)%*%+,;=]$") and #st.urlInput < 64 then
-            st.urlInput = st.urlInput .. ch
-            return true
-        end
-        return false
-    end,
-    onKey = function(ctx, key)
-        if st.tab == "url" then
-            if key == keys.backspace and #st.urlInput > 0 then
-                st.urlInput = st.urlInput:sub(1, -2)
-                return true
-            elseif key == keys.enter then
-                ctx.cfg.cloudUrl = ctx.net.cleanBaseUrl(st.urlInput)
-                st.urlInput = ctx.cfg.cloudUrl
-                ctx.saveCfg()
-                st.status = { ok = true, msg = ctx.tr("st_url_saved") }
-                return true
-            end
-        end
+        elseif k == "st_fetch" then fetchStore(ctx) return true
+        elseif k == "st_dl_app" then installCloudItem(ctx, v) return true
+        elseif k == "st_run_diag" then runDiagnostics(ctx) return true end
         return false
     end,
     onScroll = function(_, dir)
-        if st.tab == "local" and not st.selLocalId then st.locPage = math.max(1, st.locPage + dir) return true
+        if st.selLocalId or st.selCloudItem then
+            st.detailScroll = math.max(0, st.detailScroll + dir)
+            return true
+        elseif st.tab == "local" then st.locPage = math.max(1, st.locPage + dir) return true
         elseif st.tab == "cloud" then st.cldPage = math.max(1, st.cldPage + dir) return true end
         return false
     end

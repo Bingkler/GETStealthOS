@@ -345,7 +345,9 @@ end
 
 return {
     id = "player",
-    version = "10.0.0",
+    version = "10.2.0",
+    author = "StealthOS",
+    description = function(ctx) return ctx.tr("desc_player") end,
     localOnly = true,
     order = 10,
     system = true,

@@ -9,7 +9,9 @@ local st = {
 
 return {
     id = "world",
-    version = "10.0.0",
+    version = "10.2.0",
+    author = "StealthOS",
+    description = function(ctx) return ctx.tr("desc_world") end,
     localOnly = true,
     order = 20,
     system = true,

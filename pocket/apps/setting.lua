@@ -126,7 +126,9 @@ end
 
 return {
     id = "setting",
-    version = "10.0.0",
+    version = "10.2.0",
+    author = "StealthOS",
+    description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
     system = true,
     localOnly = false,

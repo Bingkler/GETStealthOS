@@ -17,7 +17,9 @@ local st = {
 
 return {
     id = "rules",
-    version = "10.0.0",
+    version = "10.2.0",
+    author = "StealthOS",
+    description = function(ctx) return ctx.tr("desc_rules") end,
     localOnly = true,
     order = 30,
     system = true,
