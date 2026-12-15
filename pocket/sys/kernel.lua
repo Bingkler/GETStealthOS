@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.0 核心内核 (Kernel)
+-- Stealth OS v10.1 核心内核 (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -48,9 +48,9 @@ local S = {
     setupLang = false,
     -- 阶段 1：云端激活表单状态
     cld = {
-        tab = "login", -- "login" | "reg"
-        focus = "acc", -- login: acc/pass | reg: user/email/code/pass
-        acc = "", user = "", email = "", code = "", pass = "",
+        tab = "login", -- "login" | "reg" | "reset"
+        focus = "acc", -- login: acc/pass | reg: user/email/code/pass/pass2 | reset: email/code/pass/pass2
+        acc = "", user = "", email = "", code = "", pass = "", pass2 = "",
         cdUntil = 0,
         msg = "", msgCol = colors.lightGray
     },
@@ -278,7 +278,7 @@ local function logoutCloud()
     S.cfg.cloudTags = {}
     S.cfg.localPrompted = false
     saveCfg()
-    S.cld.pass, S.cld.code, S.cld.msg = "", "", ""
+    S.cld.pass, S.cld.pass2, S.cld.code, S.cld.msg = "", "", "", ""
     S.cld.tab, S.cld.focus = "login", "acc"
 end
 
@@ -301,36 +301,57 @@ end
 
 local function renderCloudAuth()
     local b, w, h = UI.buf, UI.w, UI.h
-    UI.header(ctx, tr("cld_title"), colors.blue, colors.white, false)
+    local isLog = (S.cld.tab == "login")
+    local isReg = (S.cld.tab == "reg")
+    local isRst = (S.cld.tab == "reset")
+
+    UI.header(ctx, tr(isRst and "cld_reset_t" or "cld_title"), isRst and colors.orange or colors.blue, isRst and colors.black or colors.white, false)
 
     local tw2 = math.floor((w - 3) / 2)
-    local isLog = (S.cld.tab == "login")
     UI.btn(2,       2, UI.center(tr("cld_tab_login"), tw2), isLog and colors.cyan or colors.gray, isLog and colors.black or colors.white, "cld_tab", "login")
-    UI.btn(3 + tw2, 2, UI.center(tr("cld_tab_reg"),   tw2), (not isLog) and colors.lime or colors.gray, (not isLog) and colors.black or colors.white, "cld_tab", "reg")
+    UI.btn(3 + tw2, 2, UI.center(tr("cld_tab_reg"),   tw2), isReg and colors.lime or colors.gray, isReg and colors.black or colors.white, "cld_tab", "reg")
 
+    local msgY = 16
     if isLog then
         drawField(2, 4, w - 2, tr("cld_acc"),  S.cld.acc,  S.cld.focus == "acc",  false, "cld_focus", "acc")
         drawField(2, 7, w - 2, tr("cld_pass"), S.cld.pass, S.cld.focus == "pass", true,  "cld_focus", "pass")
-        UI.btn(2, 11, UI.center(tr("cld_login_btn"), w - 2), colors.lime, colors.black, "cld_submit", nil)
-        b.setCursorPos(2, 13) b.setTextColor(colors.gray) b.write(UI.clip("api.stealthos.tech", w - 2))
-    else
-        drawField(2, 4, w - 2, tr("cld_user"),  S.cld.user,  S.cld.focus == "user",  false, "cld_focus", "user")
-        drawField(2, 6, w - 2, tr("cld_email"), S.cld.email, S.cld.focus == "email", false, "cld_focus", "email")
+        UI.btn(2, 10, UI.center(tr("cld_login_btn"),  w - 2), colors.lime,   colors.black, "cld_submit", nil)
+        UI.btn(2, 12, UI.center(tr("cld_forgot_btn"), w - 2), colors.orange, colors.black, "cld_forgot", nil)
+        msgY = 14
+    elseif isReg then
+        drawField(2, 3, w - 2, tr("cld_user"),  S.cld.user,  S.cld.focus == "user",  false, "cld_focus", "user")
+        drawField(2, 5, w - 2, tr("cld_email"), S.cld.email, S.cld.focus == "email", false, "cld_focus", "email")
 
         local cd = math.max(0, math.ceil(S.cld.cdUntil - now()))
         local sendLbl = (cd > 0) and string.format(" %ds ", cd) or (" " .. tr("cld_send") .. " ")
         local sw = UI.ulen(sendLbl)
-        drawField(2, 8, w - 3 - sw, tr("cld_code"), S.cld.code, S.cld.focus == "code", false, "cld_focus", "code")
-        UI.btn(w - sw + 1, 9, sendLbl, cd > 0 and colors.gray or colors.orange, colors.black, "cld_send_code", nil)
+        drawField(2, 7, w - 3 - sw, tr("cld_code"), S.cld.code, S.cld.focus == "code", false, "cld_focus", "code")
+        UI.btn(w - sw + 1, 8, sendLbl, cd > 0 and colors.gray or colors.orange, colors.black, "cld_send_code", nil)
 
-        drawField(2, 10, w - 2, tr("cld_pass"), S.cld.pass, S.cld.focus == "pass", true, "cld_focus", "pass")
-        UI.btn(2, 13, UI.center(tr("cld_reg_btn"), w - 2), colors.lime, colors.black, "cld_submit", nil)
+        drawField(2,  9, w - 2, tr("cld_pass"),  S.cld.pass,  S.cld.focus == "pass",  true, "cld_focus", "pass")
+        drawField(2, 11, w - 2, tr("cld_pass2"), S.cld.pass2, S.cld.focus == "pass2", true, "cld_focus", "pass2")
+        UI.btn(2, 14, UI.center(tr("cld_reg_btn"), w - 2), colors.lime, colors.black, "cld_submit", nil)
+        msgY = 16
+    else
+        -- 找回 / 重置密码页
+        drawField(2, 4, w - 2, tr("cld_email"), S.cld.email, S.cld.focus == "email", false, "cld_focus", "email")
+
+        local cd = math.max(0, math.ceil(S.cld.cdUntil - now()))
+        local sendLbl = (cd > 0) and string.format(" %ds ", cd) or (" " .. tr("cld_send") .. " ")
+        local sw = UI.ulen(sendLbl)
+        drawField(2, 6, w - 3 - sw, tr("cld_code"), S.cld.code, S.cld.focus == "code", false, "cld_focus", "code")
+        UI.btn(w - sw + 1, 7, sendLbl, cd > 0 and colors.gray or colors.orange, colors.black, "cld_send_code", nil)
+
+        drawField(2,  8, w - 2, tr("cld_new_pass"),  S.cld.pass,  S.cld.focus == "pass",  true, "cld_focus", "pass")
+        drawField(2, 10, w - 2, tr("cld_new_pass2"), S.cld.pass2, S.cld.focus == "pass2", true, "cld_focus", "pass2")
+        UI.btn(2, 13, UI.center(tr("cld_reset_btn"), w - 2), colors.orange, colors.black, "cld_submit", nil)
+        msgY = 15
     end
 
     local fb = {}
     UI.pushWrapped(fb, "", S.cld.msg ~= "" and S.cld.msg or tr("cld_hint"), S.cld.msg ~= "" and S.cld.msgCol or colors.gray, w - 2)
     for i = 1, math.min(2, #fb) do
-        b.setCursorPos(2, 15 + i) b.setTextColor(fb[i].color) b.write(UI.clip(fb[i].text, w - 2))
+        b.setCursorPos(2, msgY + i - 1) b.setTextColor(fb[i].color) b.write(UI.clip(fb[i].text, w - 2))
     end
 
     UI.footerBar(colors.gray)
@@ -345,7 +366,7 @@ local function finishCloudAuth(data)
     S.cfg.cloudUser = data.user and data.user.username or S.cld.acc
     S.cfg.cloudEmail = data.user and data.user.email or S.cld.email
     S.cfg.cloudTags = (data.user and type(data.user.tags) == "table") and data.user.tags or {}
-    S.cld.pass, S.cld.code = "", ""
+    S.cld.pass, S.cld.pass2, S.cld.code = "", "", ""
     saveCfg()
 
     if not S.cfg.pin then
@@ -361,11 +382,12 @@ local function doCloudSendCode()
     if now() < S.cld.cdUntil then return end
     local email = S.cld.email:match("^%s*(.-)%s*$")
     if email == "" then S.cld.msg, S.cld.msgCol = tr("cld_need_all"), colors.red return end
+    local purpose = (S.cld.tab == "reset") and "reset" or "register"
     S.cld.msg, S.cld.msgCol = tr("cld_sending"), colors.yellow
     ctx.redraw()
     local base = NET.cleanBaseUrl(S.cfg.cloudUrl)
     if base == "" then base = DEFAULT_API end
-    local ok, _, res = NET.httpPostJson(base .. "/auth/send-code", { email = email, purpose = "register" })
+    local ok, _, res = NET.httpPostJson(base .. "/auth/send-code", { email = email, purpose = purpose })
     if ok then
         S.cld.cdUntil = now() + 60
         S.cld.msg, S.cld.msgCol = (type(res) == "table" and res.msg) or "Code sent!", colors.lime
@@ -392,9 +414,17 @@ local function doCloudSubmit()
         else
             S.cld.msg, S.cld.msgCol = tostring(data), colors.red
         end
-    else
-        if S.cld.user == "" or S.cld.email == "" or S.cld.code == "" or S.cld.pass == "" then
+    elseif S.cld.tab == "reg" then
+        if S.cld.user == "" or S.cld.email == "" or S.cld.code == "" or S.cld.pass == "" or S.cld.pass2 == "" then
             S.cld.msg, S.cld.msgCol = tr("cld_need_all"), colors.red return
+        end
+        if #S.cld.pass < 6 then
+            S.cld.msg, S.cld.msgCol = tr("cld_pass_short"), colors.red return
+        end
+        if S.cld.pass ~= S.cld.pass2 then
+            S.cld.pass2 = ""
+            S.cld.focus = "pass2"
+            S.cld.msg, S.cld.msgCol = tr("cld_pass_mis"), colors.red return
         end
         S.cld.msg, S.cld.msgCol = tr("cld_regging"), colors.yellow
         ctx.redraw()
@@ -403,6 +433,32 @@ local function doCloudSubmit()
         })
         if ok and type(data) == "table" and data.token then
             finishCloudAuth(data)
+        else
+            S.cld.msg, S.cld.msgCol = tostring(data), colors.red
+        end
+    else
+        -- reset password
+        if S.cld.email == "" or S.cld.code == "" or S.cld.pass == "" or S.cld.pass2 == "" then
+            S.cld.msg, S.cld.msgCol = tr("cld_need_all"), colors.red return
+        end
+        if #S.cld.pass < 6 then
+            S.cld.msg, S.cld.msgCol = tr("cld_pass_short"), colors.red return
+        end
+        if S.cld.pass ~= S.cld.pass2 then
+            S.cld.pass2 = ""
+            S.cld.focus = "pass2"
+            S.cld.msg, S.cld.msgCol = tr("cld_pass_mis"), colors.red return
+        end
+        S.cld.msg, S.cld.msgCol = tr("cld_resetting"), colors.yellow
+        ctx.redraw()
+        local ok, _, data = NET.httpPostJson(base .. "/auth/reset-password", {
+            email = S.cld.email, code = S.cld.code, password = S.cld.pass
+        })
+        if ok then
+            S.cld.acc = S.cld.email
+            S.cld.pass, S.cld.pass2, S.cld.code = "", "", ""
+            S.cld.tab, S.cld.focus = "login", "pass"
+            S.cld.msg, S.cld.msgCol = tr("cld_reset_ok"), colors.lime
         else
             S.cld.msg, S.cld.msgCol = tostring(data), colors.red
         end
@@ -465,7 +521,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.0 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.1 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -947,7 +1003,10 @@ end
 -- ================= [输入路由] =================
 
 local function nextCloudField()
-    local order = (S.cld.tab == "login") and { "acc", "pass" } or { "user", "email", "code", "pass" }
+    local order
+    if S.cld.tab == "login" then order = { "acc", "pass" }
+    elseif S.cld.tab == "reg" then order = { "user", "email", "code", "pass", "pass2" }
+    else order = { "email", "code", "pass", "pass2" } end
     for i, f in ipairs(order) do
         if S.cld.focus == f then
             S.cld.focus = order[(i % #order) + 1]
@@ -976,12 +1035,25 @@ local function handleClick(x, y)
             S.pinMode, S.pinMsg, S.pinMsgCol = "boot", tr("pin_enter"), colors.lime
         end
         return true
-    elseif k == "sys_cld_to_lang" then S.setupLang = true return true
+    elseif k == "sys_cld_to_lang" then
+        if S.cld.tab == "reset" then
+            S.cld.tab, S.cld.focus, S.cld.msg = "login", "acc", ""
+            S.cld.pass, S.cld.pass2, S.cld.code = "", "", ""
+        else
+            S.setupLang = true
+        end
+        return true
     -- 阶段 1：云端激活点击
     elseif k == "cld_tab" then
         S.cld.tab = v
         S.cld.focus = (v == "login") and "acc" or "user"
-        S.cld.msg = ""
+        S.cld.pass, S.cld.pass2, S.cld.msg = "", "", ""
+        return true
+    elseif k == "cld_forgot" then
+        S.cld.tab = "reset"
+        if S.cld.acc:find("@") and S.cld.email == "" then S.cld.email = S.cld.acc end
+        S.cld.focus = (S.cld.email == "") and "email" or "code"
+        S.cld.pass, S.cld.pass2, S.cld.code, S.cld.msg = "", "", "", ""
         return true
     elseif k == "cld_focus" then S.cld.focus = v return true
     elseif k == "cld_clr_field" then S.cld[S.cld.focus] = "" return true
@@ -1146,7 +1218,12 @@ function K.boot()
                 if p1 == keys.backspace and #S.cld[f] > 0 then S.cld[f] = S.cld[f]:sub(1, -2) render()
                 elseif p1 == keys.tab then nextCloudField() render()
                 elseif p1 == keys.enter then
-                    if f == "pass" then doCloudSubmit() else nextCloudField() end
+                    local isLast = (S.cld.tab == "login" and f == "pass") or (S.cld.tab ~= "login" and f == "pass2")
+                    if isLast then doCloudSubmit() else nextCloudField() end
+                    render()
+                elseif p1 == keys.escape and S.cld.tab == "reset" then
+                    S.cld.tab, S.cld.focus, S.cld.msg = "login", "acc", ""
+                    S.cld.pass, S.cld.pass2, S.cld.code = "", "", ""
                     render()
                 end
             elseif S.ownerMode ~= nil then

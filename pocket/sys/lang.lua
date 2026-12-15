@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.0 多语言词库模块 (EN / 简中 / 繁體香港)
+-- Stealth OS v10.1 多语言词库模块 (EN / 简中 / 繁體香港)
 -- ==========================================
 
 local LANG = {}
@@ -45,6 +45,11 @@ LANG.DICT = {
     en = {
         cld_title = " CLOUD ACTIVATE", cld_tab_login = "LOGIN", cld_tab_reg = "REGISTER",
         cld_acc = "User/Email:", cld_user = "Username:", cld_email = "Email:",
+        cld_pass2 = "Confirm:", cld_new_pass = "New Pass:", cld_new_pass2 = "Confirm:",
+        cld_forgot_btn = "FORGOT PASSWORD?", cld_reset_t = " RESET PASSWORD",
+        cld_reset_btn = "RESET PASSWORD", cld_resetting = "Resetting...",
+        cld_reset_ok = "Password reset! Login now.", cld_pass_mis = "Passwords do not match!",
+        cld_pass_short = "Password min 6 chars!",
         cld_code = "6-Code:", cld_pass = "Password:", cld_send = "SEND",
         cld_login_btn = "LOGIN & ACTIVATE", cld_reg_btn = "REGISTER & ACTIVATE",
         cld_sending = "Sending email code...", cld_logging = "Signing in...",
@@ -171,6 +176,11 @@ LANG.DICT = {
     zh_cn = {
         cld_title = " 云端系统激活", cld_tab_login = "账号登录", cld_tab_reg = "邮箱注册",
         cld_acc = "账号/邮箱:", cld_user = "用户名:", cld_email = "邮箱:",
+        cld_pass2 = "确认密码:", cld_new_pass = "新密码:", cld_new_pass2 = "确认新密:",
+        cld_forgot_btn = "忘记密码？邮箱找回", cld_reset_t = " 找回密码",
+        cld_reset_btn = "确认重置密码", cld_resetting = "正在重置密码...",
+        cld_reset_ok = "密码已重置，请登录！", cld_pass_mis = "两次输入的密码不一致！",
+        cld_pass_short = "密码长度至少 6 位！",
         cld_code = "6位码:", cld_pass = "密码:", cld_send = "发码",
         cld_login_btn = "登录并激活系统", cld_reg_btn = "完成注册并激活",
         cld_sending = "正在发送邮箱验证码...", cld_logging = "正在登录云端...",
@@ -297,6 +307,11 @@ LANG.DICT = {
     zh_hk = {
         cld_title = " 雲端系統啟用", cld_tab_login = "帳號登入", cld_tab_reg = "電郵註冊",
         cld_acc = "帳號/電郵:", cld_user = "用戶名:", cld_email = "電郵:",
+        cld_pass2 = "確認密碼:", cld_new_pass = "新密碼:", cld_new_pass2 = "確認新密:",
+        cld_forgot_btn = "忘記密碼？電郵找回", cld_reset_t = " 找回密碼",
+        cld_reset_btn = "確認重設密碼", cld_resetting = "正在重設密碼...",
+        cld_reset_ok = "密碼已重設，請登入！", cld_pass_mis = "兩次輸入的密碼不相符！",
+        cld_pass_short = "密碼長度至少 6 位！",
         cld_code = "6位碼:", cld_pass = "密碼:", cld_send = "發碼",
         cld_login_btn = "登入並啟用系統", cld_reg_btn = "完成註冊並啟用",
         cld_sending = "正在發送電郵驗證碼...", cld_logging = "正在登入雲端...",
