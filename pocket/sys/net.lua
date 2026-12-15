@@ -1,8 +1,13 @@
 -- ==========================================
--- Stealth OS v10.0 双通道网络模块
--- 通道 1：本地 rednet (协议 stealth_mon_v10，支持节点发现 probe)
+-- Stealth OS v10.5.1 双通道网络模块
+-- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
+--         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
+--         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
 -- 通道 2：公网 HTTP / Cloudflare Workers (api.stealthos.tech)
 -- ==========================================
+
+local CH_BROADCAST = 65535
+local MAX_ID_CH    = 65500
 
 local NET = {
     PROTOCOL = "stealth_mon_v10",
@@ -10,28 +15,114 @@ local NET = {
     lastRx = 0,
     rxBeat = 0,
     hasModem = false,
+    rawMode = false,
+    modem = nil,
+    modemName = nil,
     langProvider = function() return "zh_cn" end
 }
+
+local msgSeq = 0
+local seenIds = {}
+local seenOrder = {}
 
 local function now()
     return os.epoch("utc") / 1000
 end
 
+local function myChannel()
+    return os.getComputerID() % MAX_ID_CH
+end
+
+local function nextMsgId()
+    msgSeq = (msgSeq + 1) % 10000
+    return ((os.epoch("utc") % 200000) * 10000) + msgSeq
+end
+
+local function isDupMsgId(id)
+    if id == nil then return false end
+    if seenIds[id] then return true end
+    seenIds[id] = true
+    table.insert(seenOrder, id)
+    if #seenOrder > 64 then
+        local old = table.remove(seenOrder, 1)
+        seenIds[old] = nil
+    end
+    return false
+end
+
+local function findWirelessModem()
+    local m = peripheral.find("modem", function(_, dev)
+        return type(dev.isWireless) == "function" and dev.isWireless()
+    end)
+    if m then return m, peripheral.getName(m) end
+
+    for _, name in ipairs(peripheral.getNames()) do
+        local hasM = (peripheral.hasType and peripheral.hasType(name, "modem")) or (peripheral.getType(name) == "modem")
+        if hasM then
+            local dev = peripheral.wrap(name)
+            if dev and type(dev.transmit) == "function" and type(dev.open) == "function" then
+                if (type(dev.isWireless) ~= "function") or dev.isWireless() then
+                    return dev, name
+                end
+            end
+        end
+    end
+    return nil, nil
+end
+
 function NET.ensureModem()
-    local m = peripheral.find("modem", function(_, dev) return dev.isWireless() end)
-    if m then
-        local nm = peripheral.getName(m)
-        if not rednet.isOpen(nm) then pcall(rednet.open, nm) end
-        NET.hasModem = true
+    local m, nm = findWirelessModem()
+    if not m or not nm then
+        NET.hasModem = false
+        NET.rawMode = false
+        NET.modem = nil
+        NET.modemName = nil
+        return false
+    end
+
+    NET.modem = m
+    NET.modemName = nm
+    NET.hasModem = true
+
+    -- 标准单外设调制器优先走原生 rednet.open
+    if rednet.isOpen(nm) then
+        NET.rawMode = false
         return true
     end
-    NET.hasModem = false
-    return false
+    local ok = pcall(rednet.open, nm)
+    if ok and rednet.isOpen(nm) then
+        NET.rawMode = false
+        return true
+    end
+
+    -- Pocket Unlimited (multi_pocket_upgrade) 兼容模式：直接开启底层 Rednet 频段
+    NET.rawMode = true
+    local ch = myChannel()
+    if type(m.isOpen) ~= "function" or not m.isOpen(ch) then pcall(m.open, ch) end
+    if type(m.isOpen) ~= "function" or not m.isOpen(CH_BROADCAST) then pcall(m.open, CH_BROADCAST) end
+    return true
+end
+
+local function rawTransmit(targetId, msg)
+    if not NET.modem or type(NET.modem.transmit) ~= "function" then return false end
+    local ch = targetId and (targetId % MAX_ID_CH) or CH_BROADCAST
+    local recip = targetId or CH_BROADCAST
+    local envelope = {
+        nMessageID = nextMsgId(),
+        nRecipient = recip,
+        message = msg,
+        sProtocol = NET.PROTOCOL
+    }
+    pcall(NET.modem.transmit, ch, myChannel(), envelope)
+    return true
 end
 
 function NET.send(msg)
     if not NET.ensureModem() then return false end
     msg.lang = NET.langProvider()
+    if NET.rawMode then
+        return rawTransmit(NET.serverId, msg)
+    end
     if NET.serverId then
         pcall(rednet.send, NET.serverId, msg, NET.PROTOCOL)
     else
@@ -42,8 +133,26 @@ end
 
 function NET.probe()
     if not NET.ensureModem() then return false end
-    pcall(rednet.broadcast, { type = "probe", lang = NET.langProvider() }, NET.PROTOCOL)
+    local pkt = { type = "probe", lang = NET.langProvider() }
+    if NET.rawMode then
+        return rawTransmit(nil, pkt)
+    end
+    pcall(rednet.broadcast, pkt, NET.PROTOCOL)
     return true
+end
+
+-- 解析 Pocket Unlimited 模式下的底层 modem_message（返回 senderId, payload）
+function NET.unwrapModemMessage(side, ch, replyCh, raw)
+    if not NET.rawMode then return nil, nil end
+    if NET.modemName and side ~= NET.modemName then return nil, nil end
+    if ch ~= myChannel() and ch ~= CH_BROADCAST then return nil, nil end
+    if type(raw) ~= "table" then return nil, nil end
+    if raw.sProtocol ~= NET.PROTOCOL then return nil, nil end
+    if type(raw.message) ~= "table" then return nil, nil end
+    local myId = os.getComputerID()
+    if raw.nRecipient ~= myId and raw.nRecipient ~= CH_BROADCAST then return nil, nil end
+    if isDupMsgId(raw.nMessageID) then return nil, nil end
+    return replyCh, raw.message
 end
 
 function NET.resetLocal()

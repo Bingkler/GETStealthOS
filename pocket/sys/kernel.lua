@@ -829,7 +829,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.5", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.5.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1323,7 +1323,7 @@ function K.boot()
     local hbTimer = os.startTimer(3)
 
     while true do
-        local ev, p1, p2, p3 = os.pullEvent()
+        local ev, p1, p2, p3, p4 = os.pullEvent()
         if ev == "peripheral" or ev == "peripheral_detach" then
             NET.ensureModem()
         elseif ev == "http_success" or ev == "http_failure" then
@@ -1331,6 +1331,12 @@ function K.boot()
         elseif ev == "rednet_message" and p3 == NET.PROTOCOL and type(p2) == "table" then
             handlePacket(p1, p2)
             render()
+        elseif ev == "modem_message" then
+            local sid, pkt = NET.unwrapModemMessage(p1, p2, p3, p4)
+            if sid and pkt then
+                handlePacket(sid, pkt)
+                render()
+            end
         elseif ev == "mouse_click" then
             if handleClick(p2, p3) then render() end
         elseif ev == "char" then
