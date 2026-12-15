@@ -143,10 +143,30 @@ local function loadCfg()
                 else
                     saveCfg()
                 end
+                -- 若通过装机向导重新安装了系统并指定了主题，则立即同步继承
+                if fs.exists("stealth_install_theme.dat") then
+                    local tf = fs.open("stealth_install_theme.dat", "r")
+                    local tc = tf and (tf.readAll() or ""):match("^%s*(.-)%s*$") or nil
+                    if tf then tf.close() end
+                    pcall(fs.delete, "stealth_install_theme.dat")
+                    if tc == "midnight" or tc == "cyber" or tc == "classic" then
+                        S.cfg.theme = tc
+                        saveCfg()
+                    end
+                end
                 return
             end
         end
     end
+    local pickedTheme = nil
+    if fs.exists("stealth_install_theme.dat") then
+        local tf = fs.open("stealth_install_theme.dat", "r")
+        local tc = tf and (tf.readAll() or ""):match("^%s*(.-)%s*$") or nil
+        if tf then tf.close() end
+        pcall(fs.delete, "stealth_install_theme.dat")
+        if tc == "midnight" or tc == "cyber" or tc == "classic" then pickedTheme = tc end
+    end
+    if pickedTheme then S.cfg.theme = pickedTheme end
     if fs.exists("stealth_install_lang.dat") then
         local lf = fs.open("stealth_install_lang.dat", "r")
         local code = lf and (lf.readAll() or ""):match("^%s*(.-)%s*$") or nil
@@ -560,7 +580,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.9.1 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.10 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -859,7 +879,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.9.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.10.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)

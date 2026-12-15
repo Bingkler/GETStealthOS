@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v10.9 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v10.10 (/apps/setting.lua)
 -- 含：应用锁、三语菜单、云端账号与本地节点、云端数据备份（天气/汇率/股市/备忘录）、系统更新
 -- ==========================================
 
@@ -8,10 +8,11 @@ local OFFICIAL_API   = "https://api.stealthos.tech"
 
 -- 严格限定允许跨服云端备份的 4 款应用（位置标记 waypoints 仅限单服，不列入备份）
 local BACKUP_SPECS = {
-    { id = "weather", file = "stealth_weather_v1.dat", lbl = "bk_weather", col = colors.lightBlue },
-    { id = "fx",      file = "stealth_fx_v1.dat",      lbl = "bk_fx",      col = colors.lime },
-    { id = "stocks",  file = "stealth_stocks_v1.dat",  lbl = "bk_stocks",  col = colors.red },
-    { id = "notes",   file = "stealth_notes_v1.dat",   lbl = "bk_notes",   col = colors.yellow }
+    { id = "weather",  file = "stealth_weather_v1.dat",  lbl = "bk_weather",  col = colors.lightBlue },
+    { id = "fx",       file = "stealth_fx_v1.dat",       lbl = "bk_fx",       col = colors.lime },
+    { id = "stocks",   file = "stealth_stocks_v1.dat",   lbl = "bk_stocks",   col = colors.red },
+    { id = "notes",    file = "stealth_notes_v1.dat",    lbl = "bk_notes",    col = colors.yellow },
+    { id = "calendar", file = "stealth_calendar_v1.dat", lbl = "bk_calendar", col = colors.magenta }
 }
 
 local st = {
@@ -298,7 +299,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.9.1"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.10.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -422,7 +423,7 @@ end
 
 return {
     id = "setting",
-    version = "10.9.1",
+    version = "10.10.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
