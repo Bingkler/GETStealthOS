@@ -25,6 +25,7 @@ local S = {
         ver = 10,
         lang = "zh_cn",
         langSet = false,
+        theme = "midnight",
         pin = nil,
         locks = { player = false, world = false, rules = false, datapack = false, setting = false },
         cloudUrl = DEFAULT_API,
@@ -133,6 +134,7 @@ local function loadCfg()
                     if type(t.cloudTags) == "table" then S.cfg.cloudTags = t.cloudTags end
                     if type(t.autoUpdateMin) == "number" then S.cfg.autoUpdateMin = t.autoUpdateMin end
                     if type(t.appOrder) == "table" then S.cfg.appOrder = t.appOrder end
+                    if t.theme == "midnight" or t.theme == "cyber" or t.theme == "classic" then S.cfg.theme = t.theme end
                     S.cfg.localPrompted = (t.localPrompted == true)
                     S.cfg.localNodeId = t.localNodeId
                     S.cfg.localServerName = t.localServerName
@@ -535,24 +537,30 @@ end
 
 local function renderLangSetup()
     local b, w, h = UI.buf, UI.w, UI.h
-    UI.header(ctx, tr("lang_title"), colors.blue, colors.white, false)
-    b.setCursorPos(1, 3) b.setTextColor(colors.lightGray) b.write(UI.center("Select Language / 选择语言", w))
+    UI.header(ctx, tr("lang_title"), colors.gray, colors.white, false)
+    UI.card(2, 2, w - 2, 3, colors.cyan, colors.gray)
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(4, 3) b.setTextColor(colors.white) b.write(UI.clip("STEALTH OS", w - 5))
+    b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(UI.clip("Select Language / 选择语言", w - 5))
+    b.setBackgroundColor(colors.black)
+
     local bw = w - 4
     for i, lg in ipairs(LANG.LIST) do
-        UI.btn(3, 6 + (i - 1) * 3, UI.center(lg.name, bw), lg.col, colors.black, "sys_pick_lang", lg.id)
+        local y = 7 + (i - 1) * 3
+        UI.btn(3, y, UI.center(lg.name, bw), lg.col, colors.black, "sys_pick_lang", lg.id)
     end
     if w >= 34 then
-        b.setCursorPos(1, 15) b.setTextColor(colors.cyan)
+        b.setCursorPos(1, 16) b.setTextColor(colors.cyan)
         b.write(UI.center("Present By Bingkler（冰可乐 敬献）", w))
     else
-        b.setCursorPos(1, 15) b.setTextColor(colors.cyan)
+        b.setCursorPos(1, 16) b.setTextColor(colors.cyan)
         b.write(UI.center("Present By Bingkler", w))
-        b.setCursorPos(1, 16) b.setTextColor(colors.yellow)
+        b.setCursorPos(1, 17) b.setTextColor(colors.yellow)
         b.write(UI.center("冰可乐 敬献", w))
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.8 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.9 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -618,12 +626,19 @@ local function renderPin()
         b.write(UI.center(S.pinMsg or tr("pin_enter"), w))
     end
 
+    UI.card(2, 3, w - 2, 3, otp and colors.purple or colors.cyan, colors.gray)
     local slots = {}
     for i = 1, maxLen do
-        slots[i] = (i <= #S.pinInput) and (otp and ("[" .. S.pinInput:sub(i, i) .. "]") or "[*]") or "[_]"
+        if otp then
+            slots[i] = (i <= #S.pinInput) and ("[" .. S.pinInput:sub(i, i) .. "]") or "[_]"
+        else
+            slots[i] = (i <= #S.pinInput) and "●" or "○"
+        end
     end
-    b.setCursorPos(1, 4) b.setTextColor(#S.pinInput > 0 and colors.yellow or colors.lightGray)
-    b.write(UI.center(table.concat(slots, otp and "" or " "), w))
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(3, 4) b.setTextColor(#S.pinInput > 0 and colors.yellow or colors.lightGray)
+    b.write(UI.center(table.concat(slots, otp and "" or "  "), w - 4))
+    b.setBackgroundColor(colors.black)
 
     if otp then
         b.setCursorPos(1, 6) b.setTextColor(S.pinMsgCol or colors.lightGray)
@@ -808,23 +823,29 @@ local function renderDesktop()
         b.setBackgroundColor(colors.black)
     end
 
-    -- 第 17 行：提示或弹窗
-    b.setCursorPos(1, 17)
+    -- 第 17 行：仅在有弹窗提示或排序模式下显示，平时保持清爽留白
     if S.deskMsg and now() <= S.deskMsgUntil then
-        b.setTextColor(colors.yellow) b.write(UI.center(S.deskMsg, w))
+        b.setCursorPos(1, 17) b.setTextColor(colors.yellow) b.write(UI.center(S.deskMsg, w))
     elseif edit then
-        b.setTextColor(colors.orange) b.write(UI.center(tr("sort_tip"), w))
-    else
-        b.setTextColor(colors.gray) b.write(UI.center(tr("desk_tap"), w))
+        b.setCursorPos(1, 17) b.setTextColor(colors.orange) b.write(UI.center(tr("sort_tip"), w))
     end
 
-    -- 第 18 行：多页翻页栏
+    -- 第 18 行：现代化圆点翻页指示器 (● ○ ○)
     if totPages > 1 then
-        local pl, nl = " " .. tr("prev") .. " ", " " .. tr("next") .. " "
-        UI.btn(2, 18, pl, S.deskPage > 1 and colors.lightBlue or colors.gray, colors.black, "sys_desk_prev", nil)
-        local pg = string.format("%d/%d", S.deskPage, totPages)
-        b.setCursorPos(math.floor((w - #pg) / 2) + 1, 18) b.setTextColor(colors.white) b.write(pg)
-        UI.btn(w - UI.ulen(nl), 18, nl, S.deskPage < totPages and colors.lightBlue or colors.gray, colors.black, "sys_desk_next", nil)
+        UI.btn(2, 18, " < ", S.deskPage > 1 and colors.lightBlue or colors.gray, S.deskPage > 1 and colors.black or colors.lightGray, "sys_desk_prev", nil)
+        UI.btn(w - 3, 18, " > ", S.deskPage < totPages and colors.lightBlue or colors.gray, S.deskPage < totPages and colors.black or colors.lightGray, "sys_desk_next", nil)
+        if totPages <= 6 then
+            local dotW = totPages * 2 - 1
+            local dx = math.floor((w - dotW) / 2) + 1
+            for p = 1, totPages do
+                b.setCursorPos(dx + (p - 1) * 2, 18)
+                b.setTextColor(p == S.deskPage and colors.cyan or colors.brown)
+                b.write(p == S.deskPage and "●" or "○")
+            end
+        else
+            local pg = string.format("%d/%d", S.deskPage, totPages)
+            b.setCursorPos(math.floor((w - #pg) / 2) + 1, 18) b.setTextColor(colors.white) b.write(pg)
+        end
     end
 
     -- 第 20 行：底栏
@@ -838,7 +859,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.8.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.9.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1312,6 +1333,7 @@ end
 function K.boot()
     UI.init()
     loadCfg()
+    UI.applyTheme(S.cfg.theme)
     NET.ensureModem()
     initContext()
     AM.reloadAll()

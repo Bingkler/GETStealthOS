@@ -1,9 +1,9 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.8 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.9 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
---   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
---   2. [云端] 拉取官方商店清单，点选查看详情与介绍并一键安装/更新
+--   1. [已装] 与 [云端] 均配备顶部实时搜索框，支持 English / 简体中文 / 繁體中文 全量三语搜索
+--   2. 支持按名称、ID、简介及分类标签（游戏/遊戲/game、应用/應用/app、内置/內置/sys）即时过滤
 --   3. [连接] 一键检测 MC HTTP、官方 API、官方商店、装机镜像连通性与延迟
 -- ==========================================
 
@@ -12,20 +12,24 @@ local OFFICIAL_GET    = "https://get.stealthos.tech"
 local OFFICIAL_STORE  = OFFICIAL_API .. "/store/index.json"
 local OFFICIAL_HEALTH = OFFICIAL_API .. "/health"
 local OFFICIAL_MIRROR = OFFICIAL_GET .. "/install.lua"
+local SEARCH_LANGS    = { "en", "zh_cn", "zh_hk" }
 
 local st = {
     tab = "local",        -- "local" | "cloud" | "check"
     locPage = 1,
     cldPage = 1,
-    selLocalId = nil,     -- 本地详情页选中的应用 ID
-    selCloudItem = nil,   -- 云端详情页选中的条目
+    locQuery = "",        -- 已装页面三语搜索关键词
+    cldQuery = "",        -- 云端页面三语搜索关键词
+    searchCache = {},     -- [appId] = lowercased tri-lingual search haystack
+    selLocalId = nil,
+    selCloudItem = nil,
     detailScroll = 0,
     confirmUn = nil,
     confirmUntil = 0,
     cloudApps = {},
     diag = {
         tested = false,
-        http = nil,       -- { ok, text }
+        http = nil,
         api = nil,
         store = nil,
         mirror = nil
@@ -82,6 +86,104 @@ local function resolveAppDesc(ctx, app, cloudItem)
     return ctx.tr("st_no_desc")
 end
 
+-- ================= [全量三语搜索索引与匹配器] =================
+
+local function findCloudById(ctx, id)
+    for _, it in ipairs(st.cloudApps) do
+        if it.id == id then return it end
+    end
+    if ctx.updater and type(ctx.updater.cloudApps) == "table" then
+        for _, it in ipairs(ctx.updater.cloudApps) do
+            if it.id == id then return it end
+        end
+    end
+    return nil
+end
+
+local function categoryKeywords(obj)
+    if type(obj) ~= "table" then return "" end
+    if obj.system then
+        return "sys system builtin 内置 內置 系统 系統"
+    elseif obj.category == "game" then
+        return "game arcade 游戏 遊戲"
+    else
+        return "app plugin 应用 應用 插件"
+    end
+end
+
+local function cloudHaystack(item)
+    if type(item) ~= "table" then return "" end
+    local parts = {
+        tostring(item.id or ""),
+        tostring(item.name or ""),
+        tostring(item.description or ""),
+        tostring(item.author or ""),
+        categoryKeywords(item)
+    }
+    if type(item.name_i18n) == "table" then
+        for _, v in pairs(item.name_i18n) do table.insert(parts, tostring(v)) end
+    end
+    if type(item.desc_i18n) == "table" then
+        for _, v in pairs(item.desc_i18n) do table.insert(parts, tostring(v)) end
+    end
+    return string.lower(table.concat(parts, " "))
+end
+
+local function localHaystack(ctx, app)
+    local cached = st.searchCache[app.id]
+    if cached then return cached end
+
+    local parts = {
+        tostring(app.id or ""),
+        tostring(app.author or ""),
+        categoryKeywords(app)
+    }
+    -- 构造轻量只读代理 ctx，依次读取 en / zh_cn / zh_hk 三语标题、副标题与简介
+    for _, lg in ipairs(SEARCH_LANGS) do
+        local proxy = {
+            cfg = { lang = lg },
+            tr = function(k, ...) return ctx.lang.tr(lg, k, ...) end,
+            desktopInfo = ctx.desktopInfo or {},
+            auth = ctx.auth or {}
+        }
+        if type(app.title) == "function" then
+            local ok, s = pcall(app.title, proxy)
+            if ok and type(s) == "string" then table.insert(parts, s) end
+        elseif type(app.title) == "string" then
+            table.insert(parts, app.title)
+        end
+        if type(app.subtitle) == "function" then
+            local ok, s = pcall(app.subtitle, proxy)
+            if ok and type(s) == "string" then table.insert(parts, s) end
+        elseif type(app.subtitle) == "string" then
+            table.insert(parts, app.subtitle)
+        end
+        if type(app.description) == "function" then
+            local ok, s = pcall(app.description, proxy)
+            if ok and type(s) == "string" then table.insert(parts, s) end
+        elseif type(app.description) == "string" then
+            table.insert(parts, app.description)
+        end
+    end
+
+    local cld = findCloudById(ctx, app.id)
+    if cld then table.insert(parts, cloudHaystack(cld)) end
+
+    local hay = string.lower(table.concat(parts, " "))
+    st.searchCache[app.id] = hay
+    return hay
+end
+
+local function matchQuery(haystack, rawQuery)
+    local q = string.lower(tostring(rawQuery or "")):match("^%s*(.-)%s*$")
+    if q == "" then return true end
+    -- 支持多关键词空格分词 AND 匹配
+    for tok in q:gmatch("%S+") do
+        if not haystack:find(tok, 1, true) then return false end
+    end
+    return true
+end
+
 local function fetchStore(ctx)
     if not ctx.net.httpEnabled() then
         st.status = { ok = false, msg = ctx.tr("st_no_http") }
@@ -100,6 +202,7 @@ local function fetchStore(ctx)
         return
     end
     st.cloudApps = data.apps
+    st.searchCache = {}
     if ctx.updater then ctx.updater.cloudApps = data.apps ctx.updater.recomputeAppUpdates(ctx) end
     st.cldPage = 1
     st.status = { ok = true, msg = string.format("OK (%d)", #st.cloudApps) }
@@ -124,6 +227,7 @@ local function installCloudItem(ctx, item)
     end
     local iok, ierr = ctx.apps.installCode(item.id, body)
     if iok then
+        st.searchCache = {}
         if ctx.updater then ctx.updater.recomputeAppUpdates(ctx) end
         st.status = { ok = true, msg = ctx.tr("st_dl_ok", item.id) }
     else
@@ -187,14 +291,51 @@ end
 local function renderTabs(ctx)
     local ui = ctx.ui
     local w = ui.w
-    local tw3 = math.floor((w - 4) / 3)
-    for i, tb in ipairs({
-        { "local", ctx.tr("st_tab_loc"), colors.cyan,   colors.black },
-        { "cloud", ctx.tr("st_tab_cld"), colors.lime,   colors.black },
-        { "check", ctx.tr("st_tab_chk"), colors.orange, colors.black }
-    }) do
-        local on = (st.tab == tb[1])
-        ui.btn(2 + (i - 1) * (tw3 + 1), 2, ui.center(tb[2], tw3), on and tb[3] or colors.gray, on and tb[4] or colors.white, "st_tab", tb[1])
+    local cardW = w - 2
+    local w1 = math.floor((cardW - 2) / 3)
+    local w3 = w1
+    local w2 = cardW - w1 - w3 - 2
+    local cols = {
+        { id = "local", lbl = ctx.tr("st_tab_loc"), col = colors.cyan,   fg = colors.black, x = 2,               w = w1 },
+        { id = "cloud", lbl = ctx.tr("st_tab_cld"), col = colors.lime,   fg = colors.black, x = 2 + w1 + 1,      w = w2 },
+        { id = "check", lbl = ctx.tr("st_tab_chk"), col = colors.orange, fg = colors.black, x = 2 + w1 + w2 + 2, w = w3 }
+    }
+    for _, tb in ipairs(cols) do
+        local on = (st.tab == tb.id)
+        ui.btn(tb.x, 2, ui.center(tb.lbl, tb.w), on and tb.col or colors.gray, on and tb.fg or colors.lightGray, "st_tab", tb.id)
+    end
+end
+
+-- Row 3: 紧凑三语实时搜索栏（直接打字即搜）
+local function renderSearchBar(ctx, query, clrKind)
+    local ui = ctx.ui
+    local b, w = ui.buf, ui.w
+    local cardW = w - 2
+    local hasQ = (query ~= "")
+    local clrW = hasQ and 3 or 0
+    local boxW = cardW - (hasQ and (clrW + 1) or 0)
+
+    b.setCursorPos(2, 3)
+    b.setBackgroundColor(hasQ and colors.blue or colors.brown)
+    b.setTextColor(hasQ and colors.yellow or colors.cyan)
+    b.write(" ? ")
+
+    local innerW = math.max(1, boxW - 3)
+    if hasQ then
+        local show = query .. "_"
+        local chs = ui.uchars(show)
+        if #chs > innerW then
+            show = ".." .. table.concat(chs, "", #chs - (innerW - 3), #chs)
+        end
+        b.setTextColor(colors.white)
+        b.write(show .. string.rep(" ", math.max(0, innerW - ui.ulen(show))))
+        b.setBackgroundColor(colors.black)
+        ui.btn(2 + boxW + 1, 3, " X ", colors.orange, colors.black, clrKind, nil)
+    else
+        local ph = ui.clip(ctx.tr("st_src_ph"), innerW)
+        b.setTextColor(colors.lightGray)
+        b.write(ph .. string.rep(" ", math.max(0, innerW - ui.ulen(ph))))
+        b.setBackgroundColor(colors.black)
     end
 end
 
@@ -223,25 +364,22 @@ local function renderLocalDetail(ctx, app)
     local b, w, h = ui.buf, ui.w, ui.h
     local okT, tStr = pcall(app.title, ctx)
     local titleStr = (okT and tStr) or app.id
-    local tag = appTagInfo(ctx, app)
+    local tag, tagCol = appTagInfo(ctx, app)
     local author = tostring(app.author or "StealthOS")
 
-    local accent = (app.icon and app.icon.bg) or (app.system and colors.cyan or colors.lime)
-    for r = 2, 4 do
-        b.setCursorPos(2, r) b.setBackgroundColor(accent) b.write(" ")
-        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
-    end
+    local accent = (app.icon and app.icon.bg) or tagCol
+    ui.card(2, 2, w - 2, 3, accent, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.yellow) b.write(ui.clip(titleStr, w - 5))
     b.setCursorPos(4, 3) b.setTextColor(colors.white)  b.write(ui.clip("v" .. tostring(app.version or "1.0") .. " | " .. app.id, w - 5))
-    b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(tag .. " | " .. author, w - 5))
+    b.setCursorPos(4, 4) b.setTextColor(tagCol)        b.write("[" .. tag .. "] ")
+    b.setTextColor(colors.lightGray)                   b.write(ui.clip(author, w - 8 - ui.ulen(tag)))
     b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
 
-    local desc = resolveAppDesc(ctx, app, nil)
+    local desc = resolveAppDesc(ctx, app, findCloudById(ctx, app.id))
     local maxScroll = renderDescLines(ctx, desc, 7, h - 5)
 
-    -- 操作按钮行 (h - 3)
     local actY = h - 3
     local canOpen = (app.id ~= "store") and ctx.apps.canAccess(ctx, app)
     if not app.system then
@@ -258,10 +396,9 @@ local function renderLocalDetail(ctx, app)
     elseif canOpen then
         ui.btn(2, actY, ui.center(ctx.tr("st_open_app"), w - 2), colors.lime, colors.black, "st_open_target", app.id)
     else
-        b.setCursorPos(2, actY) b.setTextColor(colors.gray) b.write(ui.clip(ctx.tr("st_sys_prot"), w - 2))
+        b.setCursorPos(2, actY) b.setTextColor(colors.lightGray) b.write(ui.clip(ctx.tr("st_sys_prot"), w - 2))
     end
 
-    -- 翻页滚动按钮（如果介绍超过可视区）
     if maxScroll > 0 then
         local ul, dl = " " .. ctx.tr("up") .. " ", " " .. ctx.tr("dn") .. " "
         ui.btn(w - ui.ulen(dl) + 1, 6, dl, st.detailScroll < maxScroll and colors.lightBlue or colors.gray, colors.black, "st_det_dn", nil)
@@ -274,18 +411,15 @@ local function renderCloudDetail(ctx, item)
     local b, w, h = ui.buf, ui.w, ui.h
     local installed = ctx.apps.get(item.id)
     local author = tostring(item.author or "StealthOS")
+    local cTag, cTagCol = appTagInfo(ctx, item)
 
-    local accent = installed and colors.lime or colors.lightBlue
-    for r = 2, 4 do
-        b.setCursorPos(2, r) b.setBackgroundColor(accent) b.write(" ")
-        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
-    end
+    local accent = installed and colors.lime or cTagCol
+    ui.card(2, 2, w - 2, 3, accent, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.yellow) b.write(ui.clip(resolveCloudName(ctx, item), w - 5))
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
     if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
-    b.setCursorPos(4, 3) b.setTextColor(colors.white)     b.write(ui.clip(verLine, w - 5))
-    local cTag, cTagCol = appTagInfo(ctx, item)
+    b.setCursorPos(4, 3) b.setTextColor(colors.white) b.write(ui.clip(verLine, w - 5))
     local metaLine = "[" .. cTag .. "] " .. tostring(item.id) .. " | " .. author
     local metaCol = (item.category == "game") and cTagCol or colors.lightGray
     if item.localOnly then metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id) metaCol = colors.orange end
@@ -319,34 +453,55 @@ end
 local function renderLocalList(ctx)
     local ui = ctx.ui
     local b, w, h = ui.buf, ui.w, ui.h
-    local list = ctx.apps.list
-    local top, per = 4, math.max(1, (h - 4) - 4 + 1)
-    local tot = math.max(1, math.ceil(#list / per))
+    renderSearchBar(ctx, st.locQuery, "st_loc_clr")
+
+    local filtered = {}
+    for _, app in ipairs(ctx.apps.list) do
+        if matchQuery(localHaystack(ctx, app), st.locQuery) then
+            table.insert(filtered, app)
+        end
+    end
+
+    local top, per = 5, math.max(1, (h - 4) - 5 + 1)
+    local tot = math.max(1, math.ceil(#filtered / per))
     if st.locPage > tot then st.locPage = tot end
     if st.locPage < 1 then st.locPage = 1 end
 
-    local s, e = (st.locPage - 1) * per + 1, math.min(#list, st.locPage * per)
-    for i = s, e do
-        local app, y = list[i], top + (i - s)
-        local okT, tStr = pcall(app.title, ctx)
-        local tag, tagCol = appTagInfo(ctx, app)
-        local ver = "v" .. tostring(app.version or "1.0")
-        b.setCursorPos(1, y)
-        b.setTextColor(tagCol)
-        b.write("[" .. tag .. "]")
-        local used = ui.ulen("[" .. tag .. "]") + 1
-        b.setTextColor(colors.white)
-        b.write(" " .. ui.clip((okT and tStr) or app.id, math.max(4, w - used - #ver - 1)))
-        b.setCursorPos(w - #ver + 1, y) b.setTextColor(colors.gray) b.write(ver)
-        ui.addHit(1, w, y, y, "st_loc_pick", app.id)
+    if #filtered == 0 then
+        ui.card(2, 6, w - 2, 3, colors.orange, colors.gray)
+        b.setBackgroundColor(colors.gray)
+        b.setCursorPos(4, 7) b.setTextColor(colors.white) b.write(ui.clip(ctx.tr("st_src_empty"), w - 5))
+        b.setBackgroundColor(colors.black)
+        if st.locQuery ~= "" then
+            ui.btn(2, 10, ui.center(ctx.tr("st_src_clr"), w - 2), colors.orange, colors.black, "st_loc_clr", nil)
+        end
+    else
+        local s, e = (st.locPage - 1) * per + 1, math.min(#filtered, st.locPage * per)
+        for i = s, e do
+            local app, y = filtered[i], top + (i - s)
+            local okT, tStr = pcall(app.title, ctx)
+            local tag, tagCol = appTagInfo(ctx, app)
+            local ver = "v" .. tostring(app.version or "1.0")
+            local rowBg = ((i - s) % 2 == 0) and colors.gray or colors.black
+
+            b.setCursorPos(2, y) b.setBackgroundColor(tagCol) b.write(" ")
+            b.setBackgroundColor(rowBg) b.write(string.rep(" ", w - 3))
+            b.setCursorPos(3, y) b.setTextColor(tagCol) b.write("[" .. tag .. "]")
+            local used = 3 + ui.ulen("[" .. tag .. "]")
+            b.setTextColor(colors.white)
+            b.write(" " .. ui.clip((okT and tStr) or app.id, math.max(3, w - used - #ver - 1)))
+            b.setCursorPos(w - #ver, y) b.setTextColor(colors.lightGray) b.write(ver)
+            b.setBackgroundColor(colors.black)
+            ui.addHit(2, w - 1, y, y, "st_loc_pick", app.id)
+        end
     end
 
     if tot > 1 then
         local pl, nl = " " .. ctx.tr("prev") .. " ", " " .. ctx.tr("next") .. " "
-        ui.btn(1, h - 3, pl, st.locPage > 1 and colors.lightBlue or colors.gray, colors.black, "st_loc_prev", nil)
+        ui.btn(2, h - 3, pl, st.locPage > 1 and colors.lightBlue or colors.gray, colors.black, "st_loc_prev", nil)
         local pg = string.format("%d/%d", st.locPage, tot)
         b.setCursorPos(math.floor((w - #pg) / 2) + 1, h - 3) b.setTextColor(colors.white) b.write(pg)
-        ui.btn(w - ui.ulen(nl) + 1, h - 3, nl, st.locPage < tot and colors.lightBlue or colors.gray, colors.black, "st_loc_next", nil)
+        ui.btn(w - ui.ulen(nl), h - 3, nl, st.locPage < tot and colors.lightBlue or colors.gray, colors.black, "st_loc_next", nil)
     else
         ui.btn(2, h - 3, ui.center(ctx.tr("st_rescan"), w - 2), colors.blue, colors.white, "st_rescan", nil)
     end
@@ -360,48 +515,69 @@ local function renderCloudList(ctx)
         return
     end
 
-    local list = st.cloudApps
-    if #list == 0 then
-        b.setCursorPos(2, 5) b.setTextColor(colors.gray) b.write(ui.clip(ctx.tr("st_empty_cld"), w - 2))
-        ui.btn(2, 8, ui.center(ctx.tr("st_refresh"), w - 2), colors.lime, colors.black, "st_fetch", nil)
+    renderSearchBar(ctx, st.cldQuery, "st_cld_clr")
+
+    if #st.cloudApps == 0 then
+        ui.card(2, 6, w - 2, 3, colors.cyan, colors.gray)
+        b.setBackgroundColor(colors.gray)
+        b.setCursorPos(4, 7) b.setTextColor(colors.lightGray) b.write(ui.clip(ctx.tr("st_empty_cld"), w - 5))
+        b.setBackgroundColor(colors.black)
+        ui.btn(2, 10, ui.center(ctx.tr("st_refresh"), w - 2), colors.lime, colors.black, "st_fetch", nil)
         return
     end
 
-    local top, per = 4, math.max(1, (h - 4) - 4 + 1)
-    local tot = math.max(1, math.ceil(#list / per))
+    local filtered = {}
+    for _, item in ipairs(st.cloudApps) do
+        if matchQuery(cloudHaystack(item), st.cldQuery) then
+            table.insert(filtered, item)
+        end
+    end
+
+    local top, per = 5, math.max(1, (h - 4) - 5 + 1)
+    local tot = math.max(1, math.ceil(#filtered / per))
     if st.cldPage > tot then st.cldPage = tot end
     if st.cldPage < 1 then st.cldPage = 1 end
 
-    local s, e = (st.cldPage - 1) * per + 1, math.min(#list, st.cldPage * per)
-    for i = s, e do
-        local item, y = list[i], top + (i - s)
-        local installed = ctx.apps.get(item.id)
-        local actLbl, actBg, actFg
-        if not installed then
-            actLbl, actBg, actFg = " " .. ctx.tr("st_install") .. " ", colors.lime, colors.black
-        elseif tostring(installed.version) ~= tostring(item.version) then
-            actLbl, actBg, actFg = " " .. ctx.tr("st_update") .. " ", colors.yellow, colors.black
-        else
-            actLbl, actBg, actFg = " " .. ctx.tr("st_got") .. " ", colors.gray, colors.white
-        end
-        local aw = ui.ulen(actLbl)
-        local rowBg = ((i - s) % 2 == 0) and colors.gray or colors.black
-        local cTag, cTagCol = appTagInfo(ctx, item)
-        local pfx = "[" .. cTag .. "]"
-        local pfxW = ui.ulen(pfx)
-        b.setCursorPos(2, y) b.setBackgroundColor(rowBg) b.write(string.rep(" ", w - 2))
-        b.setCursorPos(2, y) b.setTextColor(cTagCol) b.write(pfx)
-        b.setTextColor(colors.white)
-        b.write(" " .. ui.clip(resolveCloudName(ctx, item), math.max(3, w - aw - pfxW - 3)))
+    if #filtered == 0 then
+        ui.card(2, 6, w - 2, 3, colors.orange, colors.gray)
+        b.setBackgroundColor(colors.gray)
+        b.setCursorPos(4, 7) b.setTextColor(colors.white) b.write(ui.clip(ctx.tr("st_src_empty"), w - 5))
         b.setBackgroundColor(colors.black)
-        ui.addHit(2, w - aw - 1, y, y, "st_cld_pick", item)
-        ui.btn(w - aw, y, actLbl, actBg, actFg, "st_cld_pick", item)
+        ui.btn(2, 10, ui.center(ctx.tr("st_src_clr"), w - 2), colors.orange, colors.black, "st_cld_clr", nil)
+    else
+        local s, e = (st.cldPage - 1) * per + 1, math.min(#filtered, st.cldPage * per)
+        for i = s, e do
+            local item, y = filtered[i], top + (i - s)
+            local installed = ctx.apps.get(item.id)
+            local actLbl, actBg, actFg
+            if not installed then
+                actLbl, actBg, actFg = " " .. ctx.tr("st_install") .. " ", colors.lime, colors.black
+            elseif tostring(installed.version) ~= tostring(item.version) then
+                actLbl, actBg, actFg = " " .. ctx.tr("st_update") .. " ", colors.yellow, colors.black
+            else
+                actLbl, actBg, actFg = " " .. ctx.tr("st_got") .. " ", colors.brown, colors.lightGray
+            end
+            local aw = ui.ulen(actLbl)
+            local rowBg = ((i - s) % 2 == 0) and colors.gray or colors.black
+            local cTag, cTagCol = appTagInfo(ctx, item)
+            local pfx = "[" .. cTag .. "]"
+            local pfxW = ui.ulen(pfx)
+
+            b.setCursorPos(2, y) b.setBackgroundColor(cTagCol) b.write(" ")
+            b.setBackgroundColor(rowBg) b.write(string.rep(" ", w - 3))
+            b.setCursorPos(3, y) b.setTextColor(cTagCol) b.write(pfx)
+            b.setTextColor(colors.white)
+            b.write(" " .. ui.clip(resolveCloudName(ctx, item), math.max(3, w - aw - pfxW - 4)))
+            b.setBackgroundColor(colors.black)
+            ui.addHit(2, w - aw - 1, y, y, "st_cld_pick", item)
+            ui.btn(w - aw, y, actLbl, actBg, actFg, "st_cld_pick", item)
+        end
     end
 
     if tot > 1 then
-        ui.btn(1, h - 3, " < ", st.cldPage > 1 and colors.lightBlue or colors.gray, colors.black, "st_cld_prev", nil)
-        ui.btn(5, h - 3, ui.center(ctx.tr("st_refresh"), w - 9), colors.blue, colors.white, "st_fetch", nil)
-        ui.btn(w - 2, h - 3, " > ", st.cldPage < tot and colors.lightBlue or colors.gray, colors.black, "st_cld_next", nil)
+        ui.btn(2, h - 3, " < ", st.cldPage > 1 and colors.lightBlue or colors.gray, colors.black, "st_cld_prev", nil)
+        ui.btn(6, h - 3, ui.center(ctx.tr("st_refresh"), w - 11), colors.blue, colors.white, "st_fetch", nil)
+        ui.btn(w - 3, h - 3, " > ", st.cldPage < tot and colors.lightBlue or colors.gray, colors.black, "st_cld_next", nil)
     else
         ui.btn(2, h - 3, ui.center(ctx.tr("st_refresh"), w - 2), colors.blue, colors.white, "st_fetch", nil)
     end
@@ -436,12 +612,12 @@ end
 
 return {
     id = "store",
-    version = "10.8.0",
+    version = "10.9.0",
     order = 60,
     system = true,
     author = "StealthOS",
     authKey = nil,
-    icon = { glyph = "[+]", bg = colors.lightBlue, iconFg = colors.white, titleFg = colors.black, subFg = colors.white },
+    icon = { glyph = "[+]", bg = colors.lightBlue, iconFg = colors.black, titleFg = colors.white, subFg = colors.lightGray },
     title = function(ctx) return ctx.tr("app_store") end,
     subtitle = function(ctx) return ctx.tr("sub_store") end,
     description = function(ctx) return ctx.tr("desc_store") end,
@@ -452,6 +628,7 @@ return {
         st.selCloudItem = nil
         st.detailScroll = 0
         st.confirmUn = nil
+        st.searchCache = {}
         st.status = { ok = true, msg = "" }
     end,
     render = function(ctx)
@@ -474,9 +651,12 @@ return {
             else renderCheck(ctx) end
         end
 
-        b.setCursorPos(1, h - 1)
-        b.setTextColor(st.status.ok and colors.lime or colors.red)
-        b.write(ui.clip(st.status.msg ~= "" and st.status.msg or (st.tab == "check" and not st.diag.tested and ctx.tr("st_chk_wait") or ""), w))
+        local msg = st.status.msg ~= "" and st.status.msg or (st.tab == "check" and not st.diag.tested and ctx.tr("st_chk_wait") or "")
+        if msg ~= "" then
+            b.setCursorPos(2, h - 1)
+            b.setTextColor(st.status.ok and colors.lime or colors.red)
+            b.write(ui.clip(msg, w - 2))
+        end
 
         ui.footerBar(colors.gray)
         if inDetail then
@@ -485,6 +665,14 @@ return {
             ui.btn(w - ui.ulen(hl) + 1, h, hl, colors.blue, colors.white, "sys_go_home", nil)
         else
             ui.btn(1, h, " " .. ctx.tr("home") .. " ", colors.red, colors.white, "sys_go_home", nil)
+            if st.tab == "local" then
+                local cnt = string.format("%d", #ctx.apps.list)
+                b.setCursorPos(w - #cnt, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray) b.write(cnt)
+            elseif st.tab == "cloud" and #st.cloudApps > 0 then
+                local cnt = string.format("%d", #st.cloudApps)
+                b.setCursorPos(w - #cnt, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray) b.write(cnt)
+            end
+            b.setBackgroundColor(colors.black)
         end
     end,
     onClick = function(ctx, hb)
@@ -498,6 +686,8 @@ return {
             end
             if v == "check" and not st.diag.tested then runDiagnostics(ctx) end
             return true
+        elseif k == "st_loc_clr" then st.locQuery = "" st.locPage = 1 return true
+        elseif k == "st_cld_clr" then st.cldQuery = "" st.cldPage = 1 return true
         elseif k == "st_loc_pick" then st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = v, nil, 0, nil return true
         elseif k == "st_cld_pick" then st.selCloudItem, st.selLocalId, st.detailScroll, st.confirmUn = v, nil, 0, nil return true
         elseif k == "st_det_back" then st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = nil, nil, 0, nil return true
@@ -510,6 +700,7 @@ return {
         elseif k == "st_cld_next" then st.cldPage = st.cldPage + 1 return true
         elseif k == "st_rescan" then
             local cnt = ctx.apps.reloadAll("store")
+            st.searchCache = {}
             st.status = { ok = true, msg = ctx.tr("st_rescan_ok", cnt) }
             return true
         elseif k == "st_uninst" then
@@ -521,6 +712,7 @@ return {
                 local ok, err = ctx.apps.uninstall(v)
                 if ok then
                     st.selLocalId = nil
+                    st.searchCache = {}
                     st.status = { ok = true, msg = ctx.tr("st_uninst_ok", v) }
                 else
                     st.status = { ok = false, msg = tostring(err) }
@@ -530,6 +722,50 @@ return {
         elseif k == "st_fetch" then fetchStore(ctx) return true
         elseif k == "st_dl_app" then installCloudItem(ctx, v) return true
         elseif k == "st_run_diag" then runDiagnostics(ctx) return true end
+        return false
+    end,
+    onChar = function(ctx, ch)
+        if st.selLocalId or st.selCloudItem then return false end
+        if (st.tab ~= "local" and st.tab ~= "cloud") or type(ch) ~= "string" or #ch < 1 then return false end
+        local b1 = ch:byte(1)
+        if not b1 or b1 < 32 then return false end
+        if st.tab == "local" then
+            if ctx.ui.ulen(st.locQuery) < 18 then
+                st.locQuery = st.locQuery .. ch
+                st.locPage = 1
+                return true
+            end
+        else
+            if ctx.ui.ulen(st.cldQuery) < 18 then
+                st.cldQuery = st.cldQuery .. ch
+                st.cldPage = 1
+                return true
+            end
+        end
+        return false
+    end,
+    onKey = function(ctx, key)
+        if st.selLocalId or st.selCloudItem then
+            if key == keys.escape then st.selLocalId, st.selCloudItem, st.detailScroll = nil, nil, 0 return true end
+            return false
+        end
+        if st.tab == "local" then
+            if key == keys.backspace and #st.locQuery > 0 then
+                local chs = ctx.ui.uchars(st.locQuery)
+                if #chs > 0 then table.remove(chs) st.locQuery = table.concat(chs) st.locPage = 1 end
+                return true
+            elseif key == keys.escape and #st.locQuery > 0 then
+                st.locQuery = "" st.locPage = 1 return true
+            end
+        elseif st.tab == "cloud" then
+            if key == keys.backspace and #st.cldQuery > 0 then
+                local chs = ctx.ui.uchars(st.cldQuery)
+                if #chs > 0 then table.remove(chs) st.cldQuery = table.concat(chs) st.cldPage = 1 end
+                return true
+            elseif key == keys.escape and #st.cldQuery > 0 then
+                st.cldQuery = "" st.cldPage = 1 return true
+            end
+        end
         return false
     end,
     onScroll = function(_, dir)

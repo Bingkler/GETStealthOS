@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v10.8 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v10.9 (/apps/setting.lua)
 -- 含：应用锁、三语菜单、云端账号与本地节点、云端数据备份（天气/汇率/股市/备忘录）、系统更新
 -- ==========================================
 
@@ -298,7 +298,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.8.0"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.9.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -373,7 +373,10 @@ local function renderMain(ctx)
         if allowed then ui.addHit(1, w, y, y, "set_lock", aid) end
     end
 
-    ui.btn(2, 10, ui.center(ctx.tr("set_lang_btn", ctx.tr("lang_cur")), w - 2), colors.yellow,    colors.black, "set_open_lang", nil)
+    local bw10 = math.floor((w - 3) / 2)
+    local curThm = ctx.cfg.theme or "midnight"
+    ui.btn(2,         10, ui.center(ctx.tr("set_lang_s", ctx.tr("lang_cur")), bw10), colors.yellow, colors.black, "set_open_lang",   nil)
+    ui.btn(3 + bw10,  10, ui.center(ctx.tr("set_thm_s",  ctx.tr("thm_" .. curThm)), w - 2 - bw10 - 1), colors.purple, colors.white, "set_cycle_theme", nil)
     ui.btn(2, 12, ui.center(ctx.tr("set_node_btn"), w - 2),                     colors.lightBlue, colors.black, "set_open_node", nil)
 
     local hasOsUpd = (ctx.updater and ctx.updater.osUpdate ~= nil)
@@ -419,7 +422,7 @@ end
 
 return {
     id = "setting",
-    version = "10.8.0",
+    version = "10.9.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
@@ -449,6 +452,13 @@ return {
         if st.otaBusy then return false end
         local k, v = hb.kind, hb.val
         if k == "set_open_lang" then st.view = "lang" return true
+        elseif k == "set_cycle_theme" then
+            local nxt = ctx.ui.nextTheme(ctx.cfg.theme or "midnight")
+            ctx.cfg.theme = nxt
+            ctx.ui.applyTheme(nxt)
+            ctx.saveCfg()
+            st.status = { ok = true, msg = ctx.tr("thm_switched", ctx.tr("thm_" .. nxt)) }
+            return true
         elseif k == "set_open_node" then st.view = "node" st.cfmLogoutUntil = 0 st.status = { ok = true, msg = "" } return true
         elseif k == "set_open_bk" then
             st.view = "backup"
