@@ -51,6 +51,7 @@ local S = {
     -- 阶段 0：选语言
     setupLang = false,
     clipboard = "",
+    pendingLaunch = nil,
     invLastCheck = 0,
     -- 阶段 1：云端激活表单状态
     cld = {
@@ -233,19 +234,19 @@ local function closeCurrentApp()
     S.appCrash = nil
 end
 
-local function enterAppDirect(appId)
+local function enterAppDirect(appId, launchData)
     local app = AM.get(appId)
     if not app then return end
     closeCurrentApp()
     S.activeAppId = appId
     if type(app.onOpen) == "function" then
-        local ok, err = pcall(app.onOpen, ctx)
+        local ok, err = pcall(app.onOpen, ctx, launchData)
         if not ok then S.appCrash = { id = appId, err = tostring(err) } end
     end
     syncMode()
 end
 
-local function openApp(appId)
+local function openApp(appId, launchData)
     local app = AM.get(appId)
     if not app then return end
     if not AM.canAccess(ctx, app) then
@@ -254,11 +255,11 @@ local function openApp(appId)
         return
     end
     if S.cfg.locks[appId] then
-        S.pendingApp, S.pinMode, S.pinInput = appId, "app", ""
+        S.pendingApp, S.pendingLaunch, S.pinMode, S.pinInput = appId, launchData, "app", ""
         S.pinMsg, S.pinMsgCol = tr("pin_enter"), colors.yellow
         return
     end
-    enterAppDirect(appId)
+    enterAppDirect(appId, launchData)
 end
 
 local function goHome()
@@ -582,7 +583,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.11 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.12 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -886,7 +887,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.11.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.12.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1412,14 +1413,32 @@ function K.boot()
                     end
                 end
             end
-        elseif ev == "rednet_message" and p3 == NET.PROTOCOL and type(p2) == "table" then
-            handlePacket(p1, p2)
-            render()
-        elseif ev == "modem_message" then
-            local sid, pkt = NET.unwrapModemMessage(p1, p2, p3, p4)
-            if sid and pkt then
-                handlePacket(sid, pkt)
+        elseif ev == "rednet_message" and type(p2) == "table" then
+            if p3 == NET.PROTOCOL then
+                handlePacket(p1, p2)
                 render()
+            elseif type(p3) == "string" and S.activeAppId and not S.appCrash then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onProtoPacket) == "function" then
+                    local ok, chg = pcall(app.onProtoPacket, ctx, p3, p1, p2)
+                    if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
+                    elseif chg then render() end
+                end
+            end
+        elseif ev == "modem_message" then
+            local sid, pkt, proto = NET.unwrapProtoMessage(p1, p2, p3, p4)
+            if sid and pkt then
+                if proto == NET.PROTOCOL then
+                    handlePacket(sid, pkt)
+                    render()
+                elseif S.activeAppId and not S.appCrash then
+                    local app = AM.get(S.activeAppId)
+                    if app and type(app.onProtoPacket) == "function" then
+                        local ok, chg = pcall(app.onProtoPacket, ctx, proto, sid, pkt)
+                        if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
+                        elseif chg then render() end
+                    end
+                end
             end
         elseif ev == "mouse_click" then
             if handleClick(p2, p3) then render() end

@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.9 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.12 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 与 [云端] 均配备顶部实时搜索框，支持 English / 简体中文 / 繁體中文 全量三语搜索
@@ -36,6 +36,22 @@ local st = {
     },
     status = { ok = true, msg = "" }
 }
+
+local function itemMinOs(item)
+    if type(item) ~= "table" then return nil end
+    local mv = item.min_os or item.minOs
+    if type(mv) == "string" and mv ~= "" then return mv end
+    return nil
+end
+
+local function isOsCompatible(ctx, item)
+    local mv = itemMinOs(item)
+    if not mv then return true, nil end
+    if ctx.updater and type(ctx.updater.meetsMinOs) == "function" then
+        return ctx.updater.meetsMinOs(mv), mv
+    end
+    return true, mv
+end
 
 local function isOfficialUrl(url)
     if type(url) ~= "string" then return false end
@@ -210,6 +226,11 @@ end
 
 local function installCloudItem(ctx, item)
     if not item or type(item.id) ~= "string" then return end
+    local okOs, reqOs = isOsCompatible(ctx, item)
+    if not okOs then
+        st.status = { ok = false, msg = ctx.tr("st_os_low_err", tostring(reqOs)) }
+        return
+    end
     local url = tostring(item.url or "")
     if not url:find("^https?://") then
         url = OFFICIAL_GET .. "/" .. url:gsub("^/+", "")
@@ -420,9 +441,18 @@ local function renderCloudDetail(ctx, item)
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
     if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
     b.setCursorPos(4, 3) b.setTextColor(colors.white) b.write(ui.clip(verLine, w - 5))
+    local okOs, reqOs = isOsCompatible(ctx, item)
     local metaLine = "[" .. cTag .. "] " .. tostring(item.id) .. " | " .. author
     local metaCol = (item.category == "game") and cTagCol or colors.lightGray
-    if item.localOnly then metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id) metaCol = colors.orange end
+    if not okOs then
+        metaLine = ctx.tr("st_min_os", tostring(reqOs)) .. "!"
+        metaCol = colors.red
+    elseif item.localOnly then
+        metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id)
+        metaCol = colors.orange
+    elseif reqOs and reqOs ~= "10.0.0" then
+        metaLine = "[" .. cTag .. "] " .. ctx.tr("st_min_os", tostring(reqOs))
+    end
     b.setCursorPos(4, 4) b.setTextColor(metaCol) b.write(ui.clip(metaLine, w - 5))
     b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
@@ -431,7 +461,9 @@ local function renderCloudDetail(ctx, item)
     local maxScroll = renderDescLines(ctx, desc, 7, h - 5)
 
     local actY = h - 3
-    if not installed then
+    if not okOs then
+        ui.btn(2, actY, ui.center(ctx.tr("st_os_low_btn", tostring(reqOs)), w - 2), colors.red, colors.white, "st_go_os_upd", reqOs)
+    elseif not installed then
         ui.btn(2, actY, ui.center(ctx.tr("st_install"), w - 2), colors.lime, colors.black, "st_dl_app", item)
     elseif tostring(installed.version) ~= tostring(item.version) then
         local bw = math.floor((w - 3) / 2)
@@ -549,8 +581,11 @@ local function renderCloudList(ctx)
         for i = s, e do
             local item, y = filtered[i], top + (i - s)
             local installed = ctx.apps.get(item.id)
+            local okOs = isOsCompatible(ctx, item)
             local actLbl, actBg, actFg
-            if not installed then
+            if not okOs then
+                actLbl, actBg, actFg = " " .. ctx.tr("st_os_low_tag") .. " ", colors.red, colors.white
+            elseif not installed then
                 actLbl, actBg, actFg = " " .. ctx.tr("st_install") .. " ", colors.lime, colors.black
             elseif tostring(installed.version) ~= tostring(item.version) then
                 actLbl, actBg, actFg = " " .. ctx.tr("st_update") .. " ", colors.yellow, colors.black
@@ -612,7 +647,7 @@ end
 
 return {
     id = "store",
-    version = "10.9.0",
+    version = "10.12.0",
     order = 60,
     system = true,
     author = "StealthOS",
@@ -721,6 +756,7 @@ return {
             return true
         elseif k == "st_fetch" then fetchStore(ctx) return true
         elseif k == "st_dl_app" then installCloudItem(ctx, v) return true
+        elseif k == "st_go_os_upd" then ctx.openApp("setting", { openView = "update" }) return true
         elseif k == "st_run_diag" then runDiagnostics(ctx) return true end
         return false
     end,

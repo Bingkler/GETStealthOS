@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.5.1 双通道网络模块
+-- Stealth OS v10.12.0 双通道网络模块
 -- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
 --         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
 --         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
@@ -103,7 +103,7 @@ function NET.ensureModem()
     return true
 end
 
-local function rawTransmit(targetId, msg)
+local function rawTransmitProto(targetId, proto, msg)
     if not NET.modem or type(NET.modem.transmit) ~= "function" then return false end
     local ch = targetId and (targetId % MAX_ID_CH) or CH_BROADCAST
     local recip = targetId or CH_BROADCAST
@@ -111,9 +111,32 @@ local function rawTransmit(targetId, msg)
         nMessageID = nextMsgId(),
         nRecipient = recip,
         message = msg,
-        sProtocol = NET.PROTOCOL
+        sProtocol = proto or NET.PROTOCOL
     }
     pcall(NET.modem.transmit, ch, myChannel(), envelope)
+    return true
+end
+
+local function rawTransmit(targetId, msg)
+    return rawTransmitProto(targetId, NET.PROTOCOL, msg)
+end
+
+-- 通用点对点无线广播/直发（兼容标准调制器与 Pocket Unlimited，供【本地闪传】等应用免服务端使用）
+function NET.broadcastProto(proto, msg)
+    if not NET.ensureModem() then return false end
+    if NET.rawMode then
+        return rawTransmitProto(nil, proto, msg)
+    end
+    pcall(rednet.broadcast, msg, proto)
+    return true
+end
+
+function NET.sendProto(targetId, proto, msg)
+    if not NET.ensureModem() then return false end
+    if NET.rawMode then
+        return rawTransmitProto(targetId, proto, msg)
+    end
+    pcall(rednet.send, targetId, msg, proto)
     return true
 end
 
@@ -141,18 +164,24 @@ function NET.probe()
     return true
 end
 
--- 解析 Pocket Unlimited 模式下的底层 modem_message（返回 senderId, payload）
-function NET.unwrapModemMessage(side, ch, replyCh, raw)
-    if not NET.rawMode then return nil, nil end
-    if NET.modemName and side ~= NET.modemName then return nil, nil end
-    if ch ~= myChannel() and ch ~= CH_BROADCAST then return nil, nil end
-    if type(raw) ~= "table" then return nil, nil end
-    if raw.sProtocol ~= NET.PROTOCOL then return nil, nil end
-    if type(raw.message) ~= "table" then return nil, nil end
+-- 解析 Pocket Unlimited 模式下的任意底层 Rednet 协议包（返回 senderId, payload, proto）
+function NET.unwrapProtoMessage(side, ch, replyCh, raw)
+    if not NET.rawMode then return nil, nil, nil end
+    if NET.modemName and side ~= NET.modemName then return nil, nil, nil end
+    if ch ~= myChannel() and ch ~= CH_BROADCAST then return nil, nil, nil end
+    if type(raw) ~= "table" then return nil, nil, nil end
+    if type(raw.sProtocol) ~= "string" then return nil, nil, nil end
+    if type(raw.message) ~= "table" then return nil, nil, nil end
     local myId = os.getComputerID()
-    if raw.nRecipient ~= myId and raw.nRecipient ~= CH_BROADCAST then return nil, nil end
-    if isDupMsgId(raw.nMessageID) then return nil, nil end
-    return replyCh, raw.message
+    if raw.nRecipient ~= myId and raw.nRecipient ~= CH_BROADCAST then return nil, nil, nil end
+    if isDupMsgId(raw.nMessageID) then return nil, nil, nil end
+    return replyCh, raw.message, raw.sProtocol
+end
+
+function NET.unwrapModemMessage(side, ch, replyCh, raw)
+    local sid, pkt, proto = NET.unwrapProtoMessage(side, ch, replyCh, raw)
+    if sid and proto == NET.PROTOCOL then return sid, pkt end
+    return nil, nil
 end
 
 function NET.resetLocal()

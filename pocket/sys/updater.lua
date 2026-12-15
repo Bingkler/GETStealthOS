@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.11.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- Stealth OS v10.12.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
 -- 职责：
 --   1. 非阻塞后台定时检查（http.request 异步事件，不卡界面也不卡 rednet）：
 --      - 检查云端应用商店 (/store/index.json) 是否有已装插件的新版本
@@ -8,7 +8,7 @@
 -- ==========================================
 
 local UPD = {
-    OS_VERSION   = "10.11.0",
+    OS_VERSION   = "10.12.0",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
     MANIFEST_URL = "https://get.stealthos.tech/manifest/pocket.json",
     GET_BASE     = "https://get.stealthos.tech",
@@ -26,13 +26,35 @@ local UPD = {
     notifiedSig    = ""
 }
 
+
+function UPD.cmpVer(a, b)
+    local function parts(s)
+        local r = {}
+        for num in tostring(s or "0"):gmatch("%d+") do table.insert(r, tonumber(num) or 0) end
+        return r
+    end
+    local pa, pb = parts(a), parts(b)
+    local n = math.max(#pa, #pb, 3)
+    for i = 1, n do
+        local va, vb = pa[i] or 0, pb[i] or 0
+        if va ~= vb then return (va > vb) and 1 or -1 end
+    end
+    return 0
+end
+
+function UPD.meetsMinOs(minVer)
+    if type(minVer) ~= "string" or minVer == "" then return true end
+    return UPD.cmpVer(UPD.OS_VERSION, minVer) >= 0
+end
+
 function UPD.recomputeAppUpdates(ctx)
     local ups, cnt = {}, 0
     if type(UPD.cloudApps) == "table" then
         for _, item in ipairs(UPD.cloudApps) do
             if type(item) == "table" and type(item.id) == "string" then
                 local inst = ctx.apps.get(item.id)
-                if inst and tostring(inst.version) ~= tostring(item.version) then
+                local reqOs = item.min_os or item.minOs
+                if inst and UPD.cmpVer(item.version, inst.version) > 0 and UPD.meetsMinOs(reqOs) then
                     ups[item.id] = {
                         id = item.id,
                         oldVer = tostring(inst.version or "?"),
@@ -149,7 +171,7 @@ function UPD.handleHttpEvent(ctx, ev, url, handle)
                 if url == UPD.STORE_URL and type(data.apps) == "table" then
                     UPD.cloudApps = data.apps
                 elseif url == UPD.MANIFEST_URL and type(data.version) == "string" and type(data.files) == "table" then
-                    if data.version ~= "" and data.version ~= UPD.OS_VERSION then
+                    if data.version ~= "" and UPD.cmpVer(data.version, UPD.OS_VERSION) > 0 then
                         UPD.osUpdate = { version = data.version, files = data.files }
                     else
                         UPD.osUpdate = nil
@@ -185,7 +207,7 @@ function UPD.checkNowSync(ctx)
 
     local ok2, _, data2 = ctx.net.httpGetJson(UPD.MANIFEST_URL)
     if ok2 and type(data2) == "table" and type(data2.version) == "string" and type(data2.files) == "table" then
-        if data2.version ~= "" and data2.version ~= UPD.OS_VERSION then
+        if data2.version ~= "" and UPD.cmpVer(data2.version, UPD.OS_VERSION) > 0 then
             UPD.osUpdate = { version = data2.version, files = data2.files }
         else
             UPD.osUpdate = nil
