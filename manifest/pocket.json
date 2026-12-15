@@ -1,5 +1,5 @@
 {
-  "version": "10.3.0",
+  "version": "10.4.0",
   "target": "pocket",
   "files": [
     {
@@ -57,6 +57,10 @@
     {
       "path": "sys/ui.lua",
       "url": "/files/pocket/sys/ui.lua"
+    },
+    {
+      "path": "sys/updater.lua",
+      "url": "/files/pocket/sys/updater.lua"
     }
   ]
 }

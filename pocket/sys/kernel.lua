@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.3 核心内核 (Kernel)
+-- Stealth OS v10.4 核心内核 (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -10,6 +10,7 @@ local UI   = require("sys.ui")
 local NBT  = require("sys.nbt")
 local NET  = require("sys.net")
 local AM   = require("sys.app_manager")
+local UPD  = require("sys.updater")
 
 local K = {}
 
@@ -27,6 +28,7 @@ local S = {
         pin = nil,
         locks = { player = false, world = false, rules = false, datapack = false, setting = false },
         cloudUrl = DEFAULT_API,
+        autoUpdateMin = 30,
         cloudActivated = false,
         cloudUser = nil,
         cloudEmail = nil,
@@ -126,6 +128,7 @@ local function loadCfg()
                     S.cfg.cloudEmail = t.cloudEmail
                     S.cfg.cloudToken = t.cloudToken
                     if type(t.cloudTags) == "table" then S.cfg.cloudTags = t.cloudTags end
+                    if type(t.autoUpdateMin) == "number" then S.cfg.autoUpdateMin = t.autoUpdateMin end
                     S.cfg.localPrompted = (t.localPrompted == true)
                     S.cfg.localNodeId = t.localNodeId
                     S.cfg.localServerName = t.localServerName
@@ -534,7 +537,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.3 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.4 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -688,6 +691,12 @@ local function renderDesktop()
         elseif locked then
             badgeTxt = tr("locked")
             badgeCol = (bg == colors.orange or bg == colors.lime) and colors.red or colors.yellow
+        elseif app.id == "store" and (UPD.appUpdateCount or 0) > 0 then
+            badgeTxt = tr("upd_badge_app", UPD.appUpdateCount)
+            badgeCol = colors.yellow
+        elseif app.id == "setting" and UPD.osUpdate ~= nil then
+            badgeTxt = tr("upd_badge_os")
+            badgeCol = colors.yellow
         end
 
         UI.smallTile(tx, ty, tw, bg, icFg, ttFg, sbFg, ic.glyph or "[*]", titleStr, subStr, badgeTxt, badgeCol, "sys_open_app", app.id)
@@ -1153,6 +1162,7 @@ local function initContext()
     ctx.net = NET
     ctx.nbt = NBT
     ctx.apps = AM
+    ctx.updater = UPD
     ctx.lang = LANG
     ctx.CORE_APPS = CORE_APPS
     ctx.now = now
@@ -1208,6 +1218,8 @@ function K.boot()
         local ev, p1, p2, p3 = os.pullEvent()
         if ev == "peripheral" or ev == "peripheral_detach" then
             NET.ensureModem()
+        elseif ev == "http_success" or ev == "http_failure" then
+            if UPD.handleHttpEvent(ctx, ev, p1, p2) then render() end
         elseif ev == "rednet_message" and p3 == NET.PROTOCOL and type(p2) == "table" then
             handlePacket(p1, p2)
             render()
@@ -1280,6 +1292,7 @@ function K.boot()
             end
         elseif ev == "timer" and p1 == uiTimer then
             NET.ensureModem()
+            UPD.tick(ctx)
             if S.probe.state == "scanning" and now() >= S.probe.deadline then
                 S.probe.state = nil
                 S.cfg.localPrompted = true

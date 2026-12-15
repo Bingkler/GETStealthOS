@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.3 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.4 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
@@ -90,6 +90,7 @@ local function fetchStore(ctx)
         return
     end
     st.cloudApps = data.apps
+    if ctx.updater then ctx.updater.cloudApps = data.apps ctx.updater.recomputeAppUpdates(ctx) end
     st.cldPage = 1
     st.status = { ok = true, msg = string.format("OK (%d)", #st.cloudApps) }
 end
@@ -113,6 +114,7 @@ local function installCloudItem(ctx, item)
     end
     local iok, ierr = ctx.apps.installCode(item.id, body)
     if iok then
+        if ctx.updater then ctx.updater.recomputeAppUpdates(ctx) end
         st.status = { ok = true, msg = ctx.tr("st_dl_ok", item.id) }
     else
         st.status = { ok = false, msg = ctx.tr("st_dl_err", tostring(ierr)) }
@@ -416,7 +418,7 @@ end
 
 return {
     id = "store",
-    version = "10.3.0",
+    version = "10.4.0",
     order = 60,
     system = true,
     author = "StealthOS",
@@ -472,7 +474,10 @@ return {
         if k == "st_tab" then
             st.tab, st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = v, nil, nil, 0, nil
             st.status = { ok = true, msg = "" }
-            if v == "cloud" and #st.cloudApps == 0 then fetchStore(ctx) end
+            if v == "cloud" then
+                if #st.cloudApps == 0 and ctx.updater and type(ctx.updater.cloudApps) == "table" then st.cloudApps = ctx.updater.cloudApps end
+                if #st.cloudApps == 0 then fetchStore(ctx) end
+            end
             if v == "check" and not st.diag.tested then runDiagnostics(ctx) end
             return true
         elseif k == "st_loc_pick" then st.selLocalId, st.selCloudItem, st.detailScroll, st.confirmUn = v, nil, 0, nil return true
