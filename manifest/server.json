@@ -1,0 +1,10 @@
+{
+  "version": "10.0.0",
+  "target": "server",
+  "files": [
+    {
+      "path": "startup.lua",
+      "url": "/files/server/startup.lua"
+    }
+  ]
+}

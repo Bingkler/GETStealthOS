@@ -1,0 +1,62 @@
+{
+  "version": "10.0.0",
+  "target": "pocket",
+  "files": [
+    {
+      "path": "apps/datapack.lua",
+      "url": "/files/pocket/apps/datapack.lua"
+    },
+    {
+      "path": "apps/devices.lua",
+      "url": "/files/pocket/apps/devices.lua"
+    },
+    {
+      "path": "apps/player.lua",
+      "url": "/files/pocket/apps/player.lua"
+    },
+    {
+      "path": "apps/rules.lua",
+      "url": "/files/pocket/apps/rules.lua"
+    },
+    {
+      "path": "apps/setting.lua",
+      "url": "/files/pocket/apps/setting.lua"
+    },
+    {
+      "path": "apps/store.lua",
+      "url": "/files/pocket/apps/store.lua"
+    },
+    {
+      "path": "apps/world.lua",
+      "url": "/files/pocket/apps/world.lua"
+    },
+    {
+      "path": "startup.lua",
+      "url": "/files/pocket/startup.lua"
+    },
+    {
+      "path": "sys/app_manager.lua",
+      "url": "/files/pocket/sys/app_manager.lua"
+    },
+    {
+      "path": "sys/kernel.lua",
+      "url": "/files/pocket/sys/kernel.lua"
+    },
+    {
+      "path": "sys/lang.lua",
+      "url": "/files/pocket/sys/lang.lua"
+    },
+    {
+      "path": "sys/nbt.lua",
+      "url": "/files/pocket/sys/nbt.lua"
+    },
+    {
+      "path": "sys/net.lua",
+      "url": "/files/pocket/sys/net.lua"
+    },
+    {
+      "path": "sys/ui.lua",
+      "url": "/files/pocket/sys/ui.lua"
+    }
+  ]
+}
