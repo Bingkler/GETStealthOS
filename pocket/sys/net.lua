@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.13.0 双通道网络模块
+-- Stealth OS v10.13.1 双通道网络模块
 -- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
 --         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
 --         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
@@ -236,12 +236,14 @@ function NET.httpGetJson(url, headers)
     return true, code, data, ms
 end
 
--- 纯 ASCII \uXXXX JSON 字符串转义器（同时兼容 UTF-8 字节串与 Unicode Support 宽字符模式，彻底根治 CC HTTP POST 中文乱码/丢失）
+-- 纯 ASCII \uXXXX JSON 字符串转义器
+-- 注意：CC: Tweaked Unicode Support 模组下 #str 返回的是字符数而非 UTF-8 字节数，
+-- 因此严禁使用 n = #str 作为循环上界，必须像 UI.uchars 一样读取 str:byte(i) 直到 nil！
 local function jsonEscapeAscii(str)
     str = tostring(str or "")
     local out = {}
-    local i, n = 1, #str
-    while i <= n do
+    local i = 1
+    while true do
         local b = str:byte(i)
         if not b then break end
         if b < 0 then b = b + 256 end
@@ -264,7 +266,7 @@ local function jsonEscapeAscii(str)
             i = i + 1
         else
             local cp, step = nil, 1
-            if b >= 240 and i + 3 <= n then
+            if b >= 240 then
                 local b2, b3, b4 = str:byte(i + 1), str:byte(i + 2), str:byte(i + 3)
                 if b2 and b3 and b4 then
                     if b2 < 0 then b2 = b2 + 256 end
@@ -275,7 +277,7 @@ local function jsonEscapeAscii(str)
                         step = 4
                     end
                 end
-            elseif b >= 224 and i + 2 <= n then
+            elseif b >= 224 then
                 local b2, b3 = str:byte(i + 1), str:byte(i + 2)
                 if b2 and b3 then
                     if b2 < 0 then b2 = b2 + 256 end
@@ -285,7 +287,7 @@ local function jsonEscapeAscii(str)
                         step = 3
                     end
                 end
-            elseif b >= 192 and i + 1 <= n then
+            elseif b >= 192 then
                 local b2 = str:byte(i + 1)
                 if b2 then
                     if b2 < 0 then b2 = b2 + 256 end

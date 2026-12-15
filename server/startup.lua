@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.2.2（地下 Command Computer）
+-- Stealth OS 本地服务端 v10.2.3（地下 Command Computer）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.2.2",
+    VERSION = "10.2.3",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -394,41 +394,74 @@ function U.loadSmsQueue()
     end
 end
 
--- 将任意 UTF-8 文本安全转义为纯 ASCII \uXXXX JSON 字符串，避免 tellraw 乱码或注入
-function U.jsonEscapeAscii(str)
+-- 将任意 UTF-8 文本安全转义为纯 ASCII \uXXXX JSON 字符串（不依赖 #str，支持按字符数安全截断）
+function U.jsonEscapeAscii(str, maxChars)
     str = tostring(str or "")
     local out = {}
-    local i, n = 1, #str
-    while i <= n do
+    local i, chars = 1, 0
+    while true do
         local b = str:byte(i)
-        if b < 128 then
-            local c = str:sub(i, i)
-            if c == "\\" then table.insert(out, "\\\\")
-            elseif c == '"' then table.insert(out, '\\"')
-            elseif b == 10 or b == 13 then table.insert(out, " ")
-            elseif b >= 32 then table.insert(out, c) end
-            i = i + 1
-        else
-            local cp, step = 63, 1
-            if b >= 240 and i + 3 <= n then
-                cp = ((b % 8) * 262144) + ((str:byte(i+1) % 64) * 4096) + ((str:byte(i+2) % 64) * 64) + (str:byte(i+3) % 64)
-                step = 4
-            elseif b >= 224 and i + 2 <= n then
-                cp = ((b % 16) * 4096) + ((str:byte(i+1) % 64) * 64) + (str:byte(i+2) % 64)
-                step = 3
-            elseif b >= 192 and i + 1 <= n then
-                cp = ((b % 32) * 64) + (str:byte(i+1) % 64)
-                step = 2
+        if not b then break end
+        if maxChars and chars >= maxChars then break end
+        if b < 0 then b = b + 256 end
+        if b > 255 then
+            if b <= 0xFFFF then
+                table.insert(out, string.format("\\u%04x", b))
+            else
+                local u = b - 0x10000
+                table.insert(out, string.format("\\u%04x\\u%04x", 0xD800 + math.floor(u / 1024), 0xDC00 + (u % 1024)))
             end
+            i = i + 1
+            chars = chars + 1
+        elseif b < 128 then
+            if b == 92 then table.insert(out, "\\\\")
+            elseif b == 34 then table.insert(out, '\\"')
+            elseif b == 10 or b == 13 then table.insert(out, " ")
+            elseif b >= 32 then table.insert(out, string.char(b)) end
+            i = i + 1
+            chars = chars + 1
+        else
+            local cp, step = nil, 1
+            if b >= 240 then
+                local b2, b3, b4 = str:byte(i + 1), str:byte(i + 2), str:byte(i + 3)
+                if b2 and b3 and b4 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b3 < 0 then b3 = b3 + 256 end
+                    if b4 < 0 then b4 = b4 + 256 end
+                    if b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 and b4 >= 128 and b4 < 192 then
+                        cp = ((b % 8) * 262144) + ((b2 % 64) * 4096) + ((b3 % 64) * 64) + (b4 % 64)
+                        step = 4
+                    end
+                end
+            elseif b >= 224 then
+                local b2, b3 = str:byte(i + 1), str:byte(i + 2)
+                if b2 and b3 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b3 < 0 then b3 = b3 + 256 end
+                    if b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 then
+                        cp = ((b % 16) * 4096) + ((b2 % 64) * 64) + (b3 % 64)
+                        step = 3
+                    end
+                end
+            elseif b >= 192 then
+                local b2 = str:byte(i + 1)
+                if b2 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b2 >= 128 and b2 < 192 then
+                        cp = ((b % 32) * 64) + (b2 % 64)
+                        step = 2
+                    end
+                end
+            end
+            if not cp then cp = b step = 1 end
             if cp <= 0xFFFF then
                 table.insert(out, string.format("\\u%04x", cp))
             else
                 local u = cp - 0x10000
-                local hi = 0xD800 + math.floor(u / 1024)
-                local lo = 0xDC00 + (u % 1024)
-                table.insert(out, string.format("\\u%04x\\u%04x", hi, lo))
+                table.insert(out, string.format("\\u%04x\\u%04x", 0xD800 + math.floor(u / 1024), 0xDC00 + (u % 1024)))
             end
             i = i + step
+            chars = chars + 1
         end
     end
     return table.concat(out)
@@ -1373,7 +1406,7 @@ end
 function CMD.sendSmsChatNotify(targetPlayer, fromCid, fromOwner, preview, lang)
     if not U.validPlayerName(targetPlayer) then return end
     local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
-    local pEsc = U.jsonEscapeAscii(tostring(preview or ""):sub(1, 70))
+    local pEsc = U.jsonEscapeAscii(tostring(preview or ""), 50)
     local ownTag = (type(fromOwner) == "string" and fromOwner ~= "") and (" (" .. U.jsonEscapeAscii(fromOwner) .. ")") or ""
     local hdrTxt
     if lang == "en" then
@@ -1393,7 +1426,7 @@ end
 function CMD.sendCopyChat(targetPlayer, text, lang)
     if not U.validPlayerName(targetPlayer) then return end
     local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
-    local tEsc = U.jsonEscapeAscii(tostring(text or ""):sub(1, 200))
+    local tEsc = U.jsonEscapeAscii(tostring(text or ""), 160)
     local btnTxt = (lang == "en") and "[Click to Copy]" or ((lang == "zh_hk") and "[\\u9ede\\u64ca\\u8907\\u88fd]" or "[\\u70b9\\u51fb\\u590d\\u5236]")
     local j = string.format(
         '["",{"text":"[Stealth OS] ","color":"aqua","bold":true},{"text":"%s ","color":"yellow","bold":true,"clickEvent":{"action":"copy_to_clipboard","value":"%s"}},{"text":"%s","color":"white","clickEvent":{"action":"copy_to_clipboard","value":"%s"}}]',
@@ -1406,7 +1439,7 @@ function CMD.sendFcChatNotify(targetPlayer, fromUser, text, mode, lang)
     if not U.validPlayerName(targetPlayer) then return end
     local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
     local uEsc = U.jsonEscapeAscii(tostring(fromUser or "?"))
-    local tEsc = U.jsonEscapeAscii(tostring(text or ""):sub(1, 80))
+    local tEsc = U.jsonEscapeAscii(tostring(text or ""), 60)
     if mode == true or mode == "invite" then
         local msgPart
         if lang == "en" then
