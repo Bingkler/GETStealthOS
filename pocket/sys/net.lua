@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.12.0 双通道网络模块
+-- Stealth OS v10.13.0 双通道网络模块
 -- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
 --         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
 --         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
@@ -236,14 +236,149 @@ function NET.httpGetJson(url, headers)
     return true, code, data, ms
 end
 
+-- 纯 ASCII \uXXXX JSON 字符串转义器（同时兼容 UTF-8 字节串与 Unicode Support 宽字符模式，彻底根治 CC HTTP POST 中文乱码/丢失）
+local function jsonEscapeAscii(str)
+    str = tostring(str or "")
+    local out = {}
+    local i, n = 1, #str
+    while i <= n do
+        local b = str:byte(i)
+        if not b then break end
+        if b < 0 then b = b + 256 end
+        if b > 255 then
+            if b <= 0xFFFF then
+                table.insert(out, string.format("\\u%04x", b))
+            else
+                local u = b - 0x10000
+                table.insert(out, string.format("\\u%04x\\u%04x", 0xD800 + math.floor(u / 1024), 0xDC00 + (u % 1024)))
+            end
+            i = i + 1
+        elseif b < 128 then
+            if b == 34 then table.insert(out, '\\"')
+            elseif b == 92 then table.insert(out, "\\\\")
+            elseif b == 10 then table.insert(out, "\\n")
+            elseif b == 13 then table.insert(out, "\\r")
+            elseif b == 9 then table.insert(out, "\\t")
+            elseif b < 32 then table.insert(out, string.format("\\u%04x", b))
+            else table.insert(out, string.char(b)) end
+            i = i + 1
+        else
+            local cp, step = nil, 1
+            if b >= 240 and i + 3 <= n then
+                local b2, b3, b4 = str:byte(i + 1), str:byte(i + 2), str:byte(i + 3)
+                if b2 and b3 and b4 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b3 < 0 then b3 = b3 + 256 end
+                    if b4 < 0 then b4 = b4 + 256 end
+                    if b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 and b4 >= 128 and b4 < 192 then
+                        cp = ((b % 8) * 262144) + ((b2 % 64) * 4096) + ((b3 % 64) * 64) + (b4 % 64)
+                        step = 4
+                    end
+                end
+            elseif b >= 224 and i + 2 <= n then
+                local b2, b3 = str:byte(i + 1), str:byte(i + 2)
+                if b2 and b3 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b3 < 0 then b3 = b3 + 256 end
+                    if b2 >= 128 and b2 < 192 and b3 >= 128 and b3 < 192 then
+                        cp = ((b % 16) * 4096) + ((b2 % 64) * 64) + (b3 % 64)
+                        step = 3
+                    end
+                end
+            elseif b >= 192 and i + 1 <= n then
+                local b2 = str:byte(i + 1)
+                if b2 then
+                    if b2 < 0 then b2 = b2 + 256 end
+                    if b2 >= 128 and b2 < 192 then
+                        cp = ((b % 32) * 64) + (b2 % 64)
+                        step = 2
+                    end
+                end
+            end
+            if not cp then cp = b step = 1 end
+            if cp <= 0xFFFF then
+                table.insert(out, string.format("\\u%04x", cp))
+            else
+                local u = cp - 0x10000
+                table.insert(out, string.format("\\u%04x\\u%04x", 0xD800 + math.floor(u / 1024), 0xDC00 + (u % 1024)))
+            end
+            i = i + step
+        end
+    end
+    return '"' .. table.concat(out) .. '"'
+end
+
+local function serializeJsonAscii(val, depth)
+    depth = (depth or 0) + 1
+    if depth > 16 then return "null" end
+    local tp = type(val)
+    if tp == "nil" then return "null"
+    elseif tp == "boolean" then return val and "true" or "false"
+    elseif tp == "number" then
+        if val ~= val or val == math.huge or val == -math.huge then return "0" end
+        return tostring(val)
+    elseif tp == "string" then
+        return jsonEscapeAscii(val)
+    elseif tp == "table" then
+        local maxIdx, cnt = 0, 0
+        local isArr = true
+        for k in pairs(val) do
+            cnt = cnt + 1
+            if type(k) == "number" and k >= 1 and math.floor(k) == k then
+                if k > maxIdx then maxIdx = k end
+            else
+                isArr = false
+            end
+        end
+        if cnt == 0 then return "{}" end
+        if isArr and maxIdx == cnt then
+            local parts = {}
+            for i = 1, cnt do parts[i] = serializeJsonAscii(val[i], depth) end
+            return "[" .. table.concat(parts, ",") .. "]"
+        else
+            local parts = {}
+            for k, v in pairs(val) do
+                if type(k) == "string" or type(k) == "number" then
+                    table.insert(parts, jsonEscapeAscii(tostring(k)) .. ":" .. serializeJsonAscii(v, depth))
+                end
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+    end
+    return "null"
+end
+
+function NET.toJsonAscii(val)
+    return serializeJsonAscii(val, 0)
+end
+
+-- 异步非阻塞 HTTP 请求（payload ~= nil 时自动纯 ASCII JSON POST，彻底不卡 UI/输入法）
+function NET.httpRequestAsync(url, payload, headers)
+    if not NET.httpEnabled() or type(http.request) ~= "function" then
+        return false, "HTTP disabled"
+    end
+    local hdrs = {}
+    if type(headers) == "table" then
+        for k, v in pairs(headers) do hdrs[k] = v end
+    end
+    local bodyStr = nil
+    if payload ~= nil then
+        hdrs["Content-Type"] = "application/json; charset=utf-8"
+        bodyStr = (type(payload) == "string") and payload or NET.toJsonAscii(payload)
+    end
+    local ok, err = pcall(http.request, url, bodyStr, hdrs)
+    if not ok then return false, tostring(err) end
+    return true, nil
+end
+
 function NET.httpPostJson(url, payload, headers)
     if not NET.httpEnabled() then return false, 0, "HTTP disabled", 0 end
     local hdrs = {}
     if type(headers) == "table" then
         for k, v in pairs(headers) do hdrs[k] = v end
     end
-    hdrs["Content-Type"] = "application/json"
-    local bodyStr = textutils.serializeJSON(payload or {})
+    hdrs["Content-Type"] = "application/json; charset=utf-8"
+    local bodyStr = NET.toJsonAscii(payload or {})
     local t0 = os.epoch("utc")
     local ok, resp, err = pcall(http.post, url, bodyStr, hdrs)
     local ms = math.max(0, os.epoch("utc") - t0)

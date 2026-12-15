@@ -583,7 +583,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.12.1 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.13 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -887,7 +887,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.12.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.13.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1410,7 +1410,7 @@ function K.boot()
             else
                 for _, app in ipairs(AM.list) do
                     if type(app.onBgHttp) == "function" then
-                        local ok, handled = pcall(app.onBgHttp, ctx, ev, p1, p2)
+                        local ok, handled = pcall(app.onBgHttp, ctx, ev, p1, p2, p3)
                         if ok and handled then render() break end
                     end
                 end
@@ -1461,6 +1461,33 @@ function K.boot()
                     local ok, chg = pcall(app.onChar, ctx, p1)
                     if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
                     elseif chg then render() end
+                end
+            end
+        elseif ev == "paste" and type(p1) == "string" and #p1 > 0 then
+            if not S.setupLang and not S.cfg.cloudActivated then
+                local f = S.cld.focus
+                local maxL = (f == "code") and 6 or 64
+                local chg = false
+                for _, ch in ipairs(UI.uchars(p1)) do
+                    if (f == "code" and ch:match("^%d$")) or (f ~= "code" and ch:match("^[%g]$")) then
+                        if #S.cld[f] < maxL then S.cld[f] = S.cld[f] .. ch chg = true end
+                    end
+                end
+                if chg then render() end
+            elseif S.activeAppId and not S.appCrash then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onPaste) == "function" then
+                    local ok, chg = pcall(app.onPaste, ctx, p1)
+                    if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
+                    elseif chg then render() end
+                elseif app and type(app.onChar) == "function" then
+                    local anyChg = false
+                    for _, ch in ipairs(UI.uchars(p1)) do
+                        local ok, chg = pcall(app.onChar, ctx, ch)
+                        if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render() anyChg = false break
+                        elseif chg then anyChg = true end
+                    end
+                    if anyChg then render() end
                 end
             end
         elseif ev == "key" then

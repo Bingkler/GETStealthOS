@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.2.1（地下 Command Computer）
+-- Stealth OS 本地服务端 v10.2.2（地下 Command Computer）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.2.1",
+    VERSION = "10.2.2",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -1402,13 +1402,13 @@ function CMD.sendCopyChat(targetPlayer, text, lang)
     pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
 end
 
-function CMD.sendFcChatNotify(targetPlayer, fromUser, text, isInvite, lang)
+function CMD.sendFcChatNotify(targetPlayer, fromUser, text, mode, lang)
     if not U.validPlayerName(targetPlayer) then return end
     local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
     local uEsc = U.jsonEscapeAscii(tostring(fromUser or "?"))
     local tEsc = U.jsonEscapeAscii(tostring(text or ""):sub(1, 80))
-    local msgPart
-    if isInvite then
+    if mode == true or mode == "invite" then
+        local msgPart
         if lang == "en" then
             msgPart = string.format("%s invited you to download & register FlashChat in App Store!", uEsc)
         elseif lang == "zh_hk" then
@@ -1417,6 +1417,17 @@ function CMD.sendFcChatNotify(targetPlayer, fromUser, text, isInvite, lang)
             msgPart = string.format("%s \\u9080\\u8bf7\\u4f60\\u5728\\u5e94\\u7528\\u5546\\u5e97\\u4e0b\\u8f7d\\u5e76\\u6ce8\\u518c\\u3010\\u95ea\\u804a\\u3011\\uff01", uEsc)
         end
         local j = string.format('["",{"text":"[FlashChat] ","color":"light_purple","bold":true},{"text":"%s","color":"yellow"}]', msgPart)
+        pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
+    elseif mode == "request" then
+        local msgPart
+        if lang == "en" then
+            msgPart = string.format("%s sent you a friend request! Open FlashChat to review.", uEsc)
+        elseif lang == "zh_hk" then
+            msgPart = string.format("%s \\u5411\\u4f60\\u767c\\u9001\\u4e86\\u597d\\u53cb\\u7533\\u8acb\\uff01\\u8acb\\u6253\\u958b\\u3010\\u9583\\u804a\\u3011\\u8655\\u7406\\u3002", uEsc)
+        else
+            msgPart = string.format("%s \\u5411\\u4f60\\u53d1\\u9001\\u4e86\\u597d\\u53cb\\u7533\\u8bf7\\uff01\\u8bf7\\u6253\\u5f00\\u3010\\u95ea\\u804a\\u3011\\u5904\\u7406\\u3002", uEsc)
+        end
+        local j = string.format('["",{"text":"[FlashChat] ","color":"light_purple","bold":true},{"text":"%s","color":"gold"}]', msgPart)
         pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
     else
         local hdrTxt = (lang == "en") and (uEsc .. ": ") or (uEsc .. "\\uff1a")
@@ -1866,7 +1877,8 @@ function NET.handleMessage(sid, msg)
     if t == "fc_notify_self" then
         local d = S.devices[sid]
         if d and d.owner then
-            CMD.sendFcChatNotify(d.owner, msg.from, msg.text, msg.isInvite == true, lang)
+            local m = (msg.kind == "request") and "request" or ((msg.isInvite == true) and "invite" or "msg")
+            CMD.sendFcChatNotify(d.owner, msg.from, msg.text, m, lang)
         end
         return
     end
@@ -1885,7 +1897,7 @@ function NET.handleMessage(sid, msg)
                 local hit = (tu ~= "" and (cu == tu or ow == tu)) or (te ~= "" and ce == te)
                 if hit and not notifiedOwners[ow] then
                     notifiedOwners[ow] = true
-                    CMD.sendFcChatNotify(td.owner, fromU, "", true, U.normLang(td.lang))
+                    CMD.sendFcChatNotify(td.owner, fromU, "", (msg.isRequest == true) and "request" or "invite", U.normLang(td.lang))
                 end
             end
         end

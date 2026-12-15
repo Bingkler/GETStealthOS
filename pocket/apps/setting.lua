@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v10.12 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v10.13 (/apps/setting.lua)
 -- 含：应用锁、三语菜单、云端账号与本地节点、云端数据备份（天气/汇率/股市/备忘录）、系统更新
 -- ==========================================
 
@@ -299,7 +299,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.12.1"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.13.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -423,7 +423,7 @@ end
 
 return {
     id = "setting",
-    version = "10.12.1",
+    version = "10.13.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
