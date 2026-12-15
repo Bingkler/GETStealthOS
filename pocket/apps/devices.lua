@@ -3,7 +3,7 @@
 -- 仅 Master (Bingkler) 可见与使用
 -- ==========================================
 
-local PERM_APPS = { "player", "world", "rules", "datapack", "waypoints", "setting" }
+local PERM_APPS = { "player", "world", "rules", "datapack", "waypoints", "sms", "setting" }
 
 local st = {
     view = "list",
@@ -18,7 +18,7 @@ local st = {
 
 return {
     id = "devices",
-    version = "10.7.0",
+    version = "10.11.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_devices") end,
     localOnly = true,
@@ -55,11 +55,9 @@ return {
                 b.setCursorPos(2, 2) b.setTextColor(colors.yellow) b.write(ui.clip(ctx.tr("owner_lbl") .. dev.owner, w - 2))
                 local stCol = (dev.status == "active") and colors.lime or ((dev.status == "pending") and colors.orange or colors.red)
                 b.setCursorPos(2, 3) b.setTextColor(stCol) b.write(ctx.tr("st_" .. dev.status))
-                b.setCursorPos(2, 4) b.setTextColor(colors.lightBlue) b.write(ctx.tr("dev_apps"))
-
                 local apps = st.draftApps or dev.apps
                 for idx, aid in ipairs(PERM_APPS) do
-                    local y = 4 + idx
+                    local y = 3 + idx
                     local on = (apps[aid] == true)
                     local lbl = on and (" " .. ctx.tr("on") .. " ") or (" " .. ctx.tr("off") .. " ")
                     local lw = ui.ulen(lbl)

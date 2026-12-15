@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.1（地下 Command Computer）
+-- Stealth OS 本地服务端 v10.2（地下 Command Computer）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,11 +10,12 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.1.0",
+    VERSION = "10.2.0",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
     DEV_FILE = "stealth_devices.dat",
+    SMS_Q_FILE = "stealth_sms_queue.dat",
     CMD_TIMEOUT = 2.5,
     OTP_TTL = 60,
     SESSION_TTL = 14,
@@ -28,7 +29,7 @@ local C = {
     DETAIL_INT = 0.1,
     HEAVY_MULT = 3,
     ACTION_HOLD = 2.0,
-    APP_KEYS = { "player", "world", "rules", "datapack", "waypoints", "setting" },
+    APP_KEYS = { "player", "world", "rules", "datapack", "waypoints", "sms", "setting" },
     GAMERULES = {
         "keepInventory", "sendCommandFeedback", "commandBlockOutput",
         "doDaylightCycle", "doWeatherCycle", "mobGriefing",
@@ -48,6 +49,7 @@ local unpackFn = table.unpack or unpack
 local S = {
     cfg = nil, -- { apiBase, nodeId, nodeSecret, serverName, adminMcId, cloudUser }
     devices = {},
+    smsQueue = {},
     sessions = {},
     otps = {},
     targetCache = {},
@@ -148,7 +150,9 @@ local L = {
         ok_dp_dis = "Disabled: %s",
         err_dp = "Datapack op failed!",
         ok_wp_tp = "Teleported to %s",
-        err_wp_offline = "You are offline!"
+        err_wp_offline = "You are offline!",
+        err_sms_target = "Target #%d not bound/active",
+        err_sms_perm = "Target #%d has SMS disabled"
     },
     zh_cn = {
         err_name = "名称无效(仅字母数字下划线)",
@@ -200,7 +204,9 @@ local L = {
         ok_dp_dis = "已停用：%s",
         err_dp = "数据包操作失败！",
         ok_wp_tp = "已传送至：%s",
-        err_wp_offline = "你当前未在线！"
+        err_wp_offline = "你当前未在线！",
+        err_sms_target = "终端 #%d 未绑定或未启用",
+        err_sms_perm = "终端 #%d 未开通短信权限"
     },
     zh_hk = {
         err_name = "名稱無效(僅英數底線)",
@@ -252,7 +258,9 @@ local L = {
         ok_dp_dis = "已停用：%s",
         err_dp = "數據包操作失敗！",
         ok_wp_tp = "已傳送至：%s",
-        err_wp_offline = "你目前未在線！"
+        err_wp_offline = "你目前未在線！",
+        err_sms_target = "終端 #%d 未綁定或未啟用",
+        err_sms_perm = "終端 #%d 未開通訊息權限"
     }
 }
 
@@ -317,9 +325,9 @@ end
 
 function U.defaultApps(allOn)
     if allOn then
-        return { player = true, world = true, rules = true, datapack = true, waypoints = true, setting = true }
+        return { player = true, world = true, rules = true, datapack = true, waypoints = true, sms = true, setting = true }
     end
-    return { player = true, world = false, rules = false, datapack = false, waypoints = false, setting = true }
+    return { player = true, world = false, rules = false, datapack = false, waypoints = false, sms = false, setting = true }
 end
 
 function U.saveCfg()
@@ -348,6 +356,7 @@ function U.saveDevices()
 end
 
 function U.loadDevices()
+U.loadSmsQueue()
     if fs.exists(C.DEV_FILE) then
         local f = fs.open(C.DEV_FILE, "r")
         if f then
@@ -360,11 +369,69 @@ function U.loadDevices()
                     if type(d) == "table" and d.isMaster then
                         d.apps = d.apps or U.defaultApps(true)
                         if d.apps.waypoints == nil then d.apps.waypoints = true end
+                        if d.apps.sms == nil then d.apps.sms = true end
                     end
                 end
             end
         end
     end
+end
+
+
+function U.saveSmsQueue()
+    local f = fs.open(C.SMS_Q_FILE, "w")
+    if f then f.write(textutils.serialize(S.smsQueue)) f.close() end
+end
+
+function U.loadSmsQueue()
+    if fs.exists(C.SMS_Q_FILE) then
+        local f = fs.open(C.SMS_Q_FILE, "r")
+        if f then
+            local raw = f.readAll() f.close()
+            local ok, tbl = pcall(textutils.unserialize, raw)
+            if ok and type(tbl) == "table" then S.smsQueue = tbl end
+        end
+    end
+end
+
+-- 将任意 UTF-8 文本安全转义为纯 ASCII \uXXXX JSON 字符串，避免 tellraw 乱码或注入
+function U.jsonEscapeAscii(str)
+    str = tostring(str or "")
+    local out = {}
+    local i, n = 1, #str
+    while i <= n do
+        local b = str:byte(i)
+        if b < 128 then
+            local c = str:sub(i, i)
+            if c == "\\" then table.insert(out, "\\\\")
+            elseif c == '"' then table.insert(out, '\\"')
+            elseif b == 10 or b == 13 then table.insert(out, " ")
+            elseif b >= 32 then table.insert(out, c) end
+            i = i + 1
+        else
+            local cp, step = 63, 1
+            if b >= 240 and i + 3 <= n then
+                cp = ((b % 8) * 262144) + ((str:byte(i+1) % 64) * 4096) + ((str:byte(i+2) % 64) * 64) + (str:byte(i+3) % 64)
+                step = 4
+            elseif b >= 224 and i + 2 <= n then
+                cp = ((b % 16) * 4096) + ((str:byte(i+1) % 64) * 64) + (str:byte(i+2) % 64)
+                step = 3
+            elseif b >= 192 and i + 1 <= n then
+                cp = ((b % 32) * 64) + (str:byte(i+1) % 64)
+                step = 2
+            end
+            if cp <= 0xFFFF then
+                table.insert(out, string.format("\\u%04x", cp))
+            else
+                local u = cp - 0x10000
+                local hi = 0xD800 + math.floor(u / 1024)
+                local lo = 0xDC00 + (u % 1024)
+                table.insert(out, string.format("\\u%04x\\u%04x", hi, lo))
+            end
+            i = i + step
+        end
+    end
+    return table.concat(out)
 end
 
 function U.countPending()
@@ -1302,6 +1369,65 @@ function CMD.runWaypointTp(ownerName, dimId, x, y, z, wpName, lang)
     return false, U.tr(lang, "err_cmd")
 end
 
+
+function CMD.sendSmsChatNotify(targetPlayer, fromCid, fromOwner, preview, lang)
+    if not U.validPlayerName(targetPlayer) then return end
+    local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
+    local pEsc = U.jsonEscapeAscii(tostring(preview or ""):sub(1, 70))
+    local ownTag = (type(fromOwner) == "string" and fromOwner ~= "") and (" (" .. U.jsonEscapeAscii(fromOwner) .. ")") or ""
+    local hdrTxt
+    if lang == "en" then
+        hdrTxt = string.format("New SMS from #%d%s: ", fromCid, ownTag)
+    elseif lang == "zh_hk" then
+        hdrTxt = string.format("\\u6536\\u5230\\u4f86\\u81ea\\u7d42\\u7aef #%d%s \\u7684\\u65b0\\u8a0a\\u606f\\uff1a", fromCid, ownTag)
+    else
+        hdrTxt = string.format("\\u6536\\u5230\\u6765\\u81ea\\u7ec8\\u7aef #%d%s \\u7684\\u65b0\\u77ed\\u4fe1\\uff1a", fromCid, ownTag)
+    end
+    local j = string.format(
+        '["",{"text":"[Stealth OS] ","color":"aqua","bold":true},{"text":"%s","color":"green"},{"text":"%s","color":"white"}]',
+        hdrTxt, pEsc
+    )
+    pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
+end
+
+function CMD.sendCopyChat(targetPlayer, text, lang)
+    if not U.validPlayerName(targetPlayer) then return end
+    local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
+    local tEsc = U.jsonEscapeAscii(tostring(text or ""):sub(1, 200))
+    local btnTxt = (lang == "en") and "[Click to Copy]" or ((lang == "zh_hk") and "[\\u9ede\\u64ca\\u8907\\u88fd]" or "[\\u70b9\\u51fb\\u590d\\u5236]")
+    local j = string.format(
+        '["",{"text":"[Stealth OS] ","color":"aqua","bold":true},{"text":"%s ","color":"yellow","bold":true,"clickEvent":{"action":"copy_to_clipboard","value":"%s"}},{"text":"%s","color":"white","clickEvent":{"action":"copy_to_clipboard","value":"%s"}}]',
+        btnTxt, tEsc, tEsc, tEsc
+    )
+    pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
+end
+
+function CMD.sendFcChatNotify(targetPlayer, fromUser, text, isInvite, lang)
+    if not U.validPlayerName(targetPlayer) then return end
+    local sel = string.format('@a[name="%s",limit=1]', targetPlayer)
+    local uEsc = U.jsonEscapeAscii(tostring(fromUser or "?"))
+    local tEsc = U.jsonEscapeAscii(tostring(text or ""):sub(1, 80))
+    local msgPart
+    if isInvite then
+        if lang == "en" then
+            msgPart = string.format("%s invited you to download & register FlashChat in App Store!", uEsc)
+        elseif lang == "zh_hk" then
+            msgPart = string.format("%s \\u9080\\u8acb\\u4f60\\u65bc\\u61c9\\u7528\\u5546\\u5e97\\u4e0b\\u8f09\\u4e26\\u8a3b\\u518a\\u3010\\u9583\\u804a\\u3011\\uff01", uEsc)
+        else
+            msgPart = string.format("%s \\u9080\\u8bf7\\u4f60\\u5728\\u5e94\\u7528\\u5546\\u5e97\\u4e0b\\u8f7d\\u5e76\\u6ce8\\u518c\\u3010\\u95ea\\u804a\\u3011\\uff01", uEsc)
+        end
+        local j = string.format('["",{"text":"[FlashChat] ","color":"light_purple","bold":true},{"text":"%s","color":"yellow"}]', msgPart)
+        pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
+    else
+        local hdrTxt = (lang == "en") and (uEsc .. ": ") or (uEsc .. "\\uff1a")
+        local j = string.format(
+            '["",{"text":"[FlashChat] ","color":"light_purple","bold":true},{"text":"%s","color":"yellow"},{"text":"%s","color":"white"}]',
+            hdrTxt, tEsc
+        )
+        pcall(commands.execAsync, "tellraw " .. sel .. " " .. j)
+    end
+end
+
 -- ================= [网络与权限校验] =================
 
 function NET.send(devId, pkt)
@@ -1347,6 +1473,16 @@ function NET.pushDevicesToMasters()
     end
 end
 
+
+function NET.flushSmsQueue(devId)
+    local key = tostring(devId)
+    local q = S.smsQueue[key]
+    if type(q) ~= "table" or #q == 0 then return end
+    for _, pkt in ipairs(q) do
+        NET.send(devId, pkt)
+    end
+end
+
 function NET.handleMessage(sid, msg)
     if type(msg) ~= "table" or type(msg.type) ~= "string" then return end
     local t = msg.type
@@ -1370,6 +1506,7 @@ function NET.handleMessage(sid, msg)
     if t == "hello" then
         if S.devices[sid] and msg.lang then S.devices[sid].lang = U.normLang(msg.lang) end
         NET.pushAuthState(sid, msg.needPlayers == true)
+        if NET.hasApp(sid, "sms") then NET.flushSmsQueue(sid) end
         return
     end
 
@@ -1629,6 +1766,97 @@ function NET.handleMessage(sid, msg)
         NET.send(sid, { type = "wp_tp_res", ok = ok, msg = resMsg })
         return
     end
+
+    if t == "sms_peers" then
+        if not NET.hasApp(sid, "sms") then return end
+        local peers = {}
+        for id, d in pairs(S.devices) do
+            if type(d) == "table" and d.status == "active" and (d.isMaster or (d.apps and d.apps.sms == true)) then
+                table.insert(peers, { id = tonumber(id) or id, owner = d.owner or "" })
+            end
+        end
+        table.sort(peers, function(a, b) return (tonumber(a.id) or 0) < (tonumber(b.id) or 0) end)
+        NET.send(sid, { type = "sms_peers_res", peers = peers })
+        return
+    end
+
+    if t == "sms_pull" then
+        if not NET.hasApp(sid, "sms") then return end
+        NET.flushSmsQueue(sid)
+        return
+    end
+
+    if t == "sms_ack" then
+        local key = tostring(sid)
+        local q = S.smsQueue[key]
+        if type(q) == "table" and msg.msgId then
+            for i = #q, 1, -1 do
+                if q[i].msgId == msg.msgId then table.remove(q, i) end
+            end
+            if #q == 0 then S.smsQueue[key] = nil end
+            U.saveSmsQueue()
+        end
+        return
+    end
+
+    if t == "sms_send" then
+        if not NET.hasApp(sid, "sms") then
+            NET.send(sid, { type = "sms_send_res", ok = false, msg = U.tr(lang, "err_disabled") })
+            return
+        end
+        local tid = tonumber(msg.to)
+        local text = tostring(msg.text or ""):sub(1, 200)
+        if not tid or text == "" then
+            NET.send(sid, { type = "sms_send_res", ok = false, msg = U.tr(lang, "err_invalid") })
+            return
+        end
+        local td = S.devices[tid]
+        if not td or td.status ~= "active" then
+            NET.send(sid, { type = "sms_send_res", ok = false, msg = U.tr(lang, "err_sms_target", tid) })
+            return
+        end
+        if not (td.isMaster or (td.apps and td.apps.sms == true)) then
+            NET.send(sid, { type = "sms_send_res", ok = false, msg = U.tr(lang, "err_sms_perm", tid) })
+            return
+        end
+        local senderOwner = (S.devices[sid] and S.devices[sid].owner) or ""
+        local rxPkt = {
+            type = "sms_rx",
+            from = sid,
+            fromOwner = senderOwner,
+            text = text,
+            msgId = tostring(msg.msgId or (tostring(sid) .. "_" .. tostring(os.epoch("utc")))),
+            ts = tonumber(msg.ts) or math.floor(U.now())
+        }
+        local qKey = tostring(tid)
+        S.smsQueue[qKey] = S.smsQueue[qKey] or {}
+        table.insert(S.smsQueue[qKey], rxPkt)
+        while #S.smsQueue[qKey] > 40 do table.remove(S.smsQueue[qKey], 1) end
+        U.saveSmsQueue()
+
+        NET.send(tid, rxPkt)
+        NET.send(sid, { type = "sms_send_res", ok = true, msgId = rxPkt.msgId })
+        if td.owner then
+            CMD.sendSmsChatNotify(td.owner, sid, senderOwner, text, U.normLang(td.lang))
+        end
+        return
+    end
+
+    if t == "sms_copy_chat" then
+        local d = S.devices[sid]
+        if d and d.owner and type(msg.text) == "string" and msg.text ~= "" then
+            CMD.sendCopyChat(d.owner, msg.text, lang)
+        end
+        return
+    end
+
+    if t == "fc_notify_self" then
+        local d = S.devices[sid]
+        if d and d.owner then
+            CMD.sendFcChatNotify(d.owner, msg.from, msg.text, msg.isInvite == true, lang)
+        end
+        return
+    end
 end
 
 -- ================= [主循环协程 + 云端复核] =================
@@ -1738,7 +1966,7 @@ local function pollLoop()
             if not okRun then S.lastErr = tostring(err) else S.lastErr = nil end
 
             term.setCursorPos(1, 1) term.setTextColor(colors.lime) term.clearLine()
-            term.write("STEALTH OS NODE v10.1 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
+            term.write("STEALTH OS NODE v10.2 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
             term.setCursorPos(1, 2) term.setTextColor(colors.cyan) term.clearLine()
             term.write("Node: " .. tostring(S.cfg.nodeId) .. " | Cloud: " .. tostring(S.cloudStatus))
             term.setCursorPos(1, 3) term.setTextColor(colors.white) term.clearLine()

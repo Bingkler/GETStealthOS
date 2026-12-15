@@ -50,6 +50,8 @@ local S = {
     },
     -- 阶段 0：选语言
     setupLang = false,
+    clipboard = "",
+    invLastCheck = 0,
     -- 阶段 1：云端激活表单状态
     cld = {
         tab = "login", -- "login" | "reg" | "reset"
@@ -580,7 +582,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.10 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.11 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -777,6 +779,11 @@ local function renderDesktop()
             elseif app.id == "setting" and UPD.osUpdate ~= nil then
                 badgeTxt = tr("upd_badge_os")
                 badgeCol = colors.yellow
+            elseif type(app.badge) == "function" then
+                local okB, bTxt, bCol = pcall(app.badge, ctx)
+                if okB and type(bTxt) == "string" and bTxt ~= "" then
+                    badgeTxt, badgeCol = bTxt, bCol or colors.yellow
+                end
             end
         end
 
@@ -879,7 +886,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.10.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.11.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1333,7 +1340,9 @@ local function initContext()
     ctx.lockNow = lockNow
     ctx.syncMode = syncMode
     ctx.redraw = render
-    ctx.toast = function(msg) S.deskMsg, S.deskMsgUntil = msg, now() + 2.5 end
+    ctx.toast = function(msg) S.deskMsg, S.deskMsgUntil = msg, now() + 3.5 end
+    ctx.setClipboard = function(txt) S.clipboard = tostring(txt or "") end
+    ctx.getClipboard = function() return S.clipboard or "" end
     ctx.startLocalProbe = startLocalProbe
     ctx.unbindLocal = unbindLocal
     ctx.logoutCloud = logoutCloud
@@ -1378,7 +1387,31 @@ function K.boot()
         if ev == "peripheral" or ev == "peripheral_detach" then
             NET.ensureModem()
         elseif ev == "http_success" or ev == "http_failure" then
-            if UPD.handleHttpEvent(ctx, ev, p1, p2) then render() end
+            if UPD.handleHttpEvent(ctx, ev, p1, p2) then
+                render()
+            elseif type(p1) == "string" and p1:find("/flashchat/invites", 1, true) then
+                if ev == "http_success" and p2 then
+                    local raw = p2.readAll() or ""
+                    p2.close()
+                    local jok, d = pcall(textutils.unserializeJSON, raw)
+                    if jok and type(d) == "table" and d.ok and type(d.invites) == "table" and #d.invites > 0 then
+                        local inv = d.invites[1]
+                        local fromU = tostring(inv.from_username or "?")
+                        S.deskMsg, S.deskMsgUntil = tr("fc_inv_toast", fromU), now() + 5.0
+                        if S.auth.status == "active" then
+                            NET.send({ type = "fc_notify_self", from = fromU, isInvite = true })
+                        end
+                        render()
+                    end
+                end
+            else
+                for _, app in ipairs(AM.list) do
+                    if type(app.onBgHttp) == "function" then
+                        local ok, handled = pcall(app.onBgHttp, ctx, ev, p1, p2)
+                        if ok and handled then render() break end
+                    end
+                end
+            end
         elseif ev == "rednet_message" and p3 == NET.PROTOCOL and type(p2) == "table" then
             handlePacket(p1, p2)
             render()
@@ -1472,6 +1505,16 @@ function K.boot()
             if p1 == uiTimer then
                 NET.ensureModem()
                 UPD.tick(ctx)
+                if S.cfg.cloudActivated and S.pinMode == nil then
+                    for _, app in ipairs(AM.list) do
+                        if type(app.onBgTick) == "function" then pcall(app.onBgTick, ctx) end
+                    end
+                    -- 每 60 秒检查是否有好友邀请未注册闪聊的本账号下载并注册闪聊
+                    if NET.httpEnabled() and type(S.cfg.cloudToken) == "string" and S.cfg.cloudToken ~= "" and (now() - S.invLastCheck) >= 60 then
+                        S.invLastCheck = now()
+                        pcall(http.request, DEFAULT_API .. "/flashchat/invites", nil, { Authorization = "Bearer " .. S.cfg.cloudToken })
+                    end
+                end
                 if S.probe.state == "scanning" and now() >= S.probe.deadline then
                     S.probe.state = nil
                     S.cfg.localPrompted = true

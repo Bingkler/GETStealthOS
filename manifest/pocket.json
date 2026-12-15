@@ -1,5 +1,5 @@
 {
-  "version": "10.10.0",
+  "version": "10.11.0",
   "target": "pocket",
   "files": [
     {
@@ -21,6 +21,10 @@
     {
       "path": "apps/setting.lua",
       "url": "/files/pocket/apps/setting.lua"
+    },
+    {
+      "path": "apps/sms.lua",
+      "url": "/files/pocket/apps/sms.lua"
     },
     {
       "path": "apps/store.lua",
