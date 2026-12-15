@@ -552,7 +552,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.7 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.8 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -838,7 +838,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.7.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.8.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1359,19 +1359,6 @@ function K.boot()
                 if p1:match("^[%w_]$") and #S.ownerInput < 16 then S.ownerInput = S.ownerInput .. p1 render() end
             elseif S.pinMode ~= nil then
                 if p1:match("^%d$") then submitDigit(p1) render() end
-            elseif (not S.activeAppId) and S.deskEdit and S.probe.state == nil then
-                if p1 == keys.escape then
-                    S.deskEdit, S.deskEditSel = false, nil
-                    render()
-                elseif S.deskEditSel and (p1 == keys.left or p1 == keys.up) then
-                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, -1)
-                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
-                    render()
-                elseif S.deskEditSel and (p1 == keys.right or p1 == keys.down) then
-                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, 1)
-                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
-                    render()
-                end
             elseif S.activeAppId and not S.appCrash then
                 local app = AM.get(S.activeAppId)
                 if app and type(app.onChar) == "function" then
@@ -1406,6 +1393,19 @@ function K.boot()
             elseif S.pinMode ~= nil then
                 if p1 == keys.backspace and #S.pinInput > 0 then S.pinInput = S.pinInput:sub(1, -2) render()
                 elseif p1 == keys.escape then cancelPin() render() end
+            elseif (not S.activeAppId) and S.deskEdit and S.probe.state == nil then
+                if p1 == keys.escape then
+                    S.deskEdit, S.deskEditSel = false, nil
+                    render()
+                elseif S.deskEditSel and (p1 == keys.left or p1 == keys.up) then
+                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, -1)
+                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
+                    render()
+                elseif S.deskEditSel and (p1 == keys.right or p1 == keys.down) then
+                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, 1)
+                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
+                    render()
+                end
             elseif S.activeAppId and not S.appCrash then
                 local app = AM.get(S.activeAppId)
                 if app and type(app.onKey) == "function" then
@@ -1426,20 +1426,29 @@ function K.boot()
                     elseif chg then render() end
                 end
             end
-        elseif ev == "timer" and p1 == uiTimer then
-            NET.ensureModem()
-            UPD.tick(ctx)
-            if S.probe.state == "scanning" and now() >= S.probe.deadline then
-                S.probe.state = nil
-                S.cfg.localPrompted = true
-                saveCfg()
-                S.deskMsg, S.deskMsgUntil = tr("loc_notfound"), now() + 3.0
+        elseif ev == "timer" then
+            if p1 == uiTimer then
+                NET.ensureModem()
+                UPD.tick(ctx)
+                if S.probe.state == "scanning" and now() >= S.probe.deadline then
+                    S.probe.state = nil
+                    S.cfg.localPrompted = true
+                    saveCfg()
+                    S.deskMsg, S.deskMsgUntil = tr("loc_notfound"), now() + 3.0
+                end
+                render()
+                uiTimer = os.startTimer(S.probe.state == "scanning" and 0.3 or 1.0)
+            elseif p1 == hbTimer then
+                heartbeat()
+                hbTimer = os.startTimer(4)
+            elseif S.activeAppId and not S.appCrash and not S.setupLang and S.cfg.cloudActivated and S.pinMode == nil and S.ownerMode == nil and S.probe.state == nil then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onTimer) == "function" then
+                    local ok, chg = pcall(app.onTimer, ctx, p1)
+                    if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
+                    elseif chg then render() end
+                end
             end
-            render()
-            uiTimer = os.startTimer(S.probe.state == "scanning" and 0.3 or 1.0)
-        elseif ev == "timer" and p1 == hbTimer then
-            heartbeat()
-            hbTimer = os.startTimer(4)
         end
     end
 end

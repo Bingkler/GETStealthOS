@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.7 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.8 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
@@ -38,6 +38,16 @@ local function isOfficialUrl(url)
     local low = string.lower(url)
     return low:find("^https://get%.stealthos%.tech/") ~= nil
         or low:find("^https://api%.stealthos%.tech/") ~= nil
+end
+
+local function appTagInfo(ctx, obj)
+    if type(obj) == "table" and obj.system then
+        return ctx.tr("st_sys"), colors.cyan
+    elseif type(obj) == "table" and obj.category == "game" then
+        return ctx.tr("st_game"), colors.magenta
+    else
+        return ctx.tr("st_3rd"), colors.lime
+    end
 end
 
 local function resolveCloudName(ctx, item)
@@ -213,7 +223,7 @@ local function renderLocalDetail(ctx, app)
     local b, w, h = ui.buf, ui.w, ui.h
     local okT, tStr = pcall(app.title, ctx)
     local titleStr = (okT and tStr) or app.id
-    local tag = app.system and ctx.tr("st_sys") or ctx.tr("st_3rd")
+    local tag = appTagInfo(ctx, app)
     local author = tostring(app.author or "StealthOS")
 
     local accent = (app.icon and app.icon.bg) or (app.system and colors.cyan or colors.lime)
@@ -275,9 +285,11 @@ local function renderCloudDetail(ctx, item)
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
     if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
     b.setCursorPos(4, 3) b.setTextColor(colors.white)     b.write(ui.clip(verLine, w - 5))
-    local metaLine = tostring(item.id) .. " | " .. author
-    if item.localOnly then metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id) end
-    b.setCursorPos(4, 4) b.setTextColor(item.localOnly and colors.orange or colors.lightGray) b.write(ui.clip(metaLine, w - 5))
+    local cTag, cTagCol = appTagInfo(ctx, item)
+    local metaLine = "[" .. cTag .. "] " .. tostring(item.id) .. " | " .. author
+    local metaCol = (item.category == "game") and cTagCol or colors.lightGray
+    if item.localOnly then metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id) metaCol = colors.orange end
+    b.setCursorPos(4, 4) b.setTextColor(metaCol) b.write(ui.clip(metaLine, w - 5))
     b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
 
@@ -317,10 +329,10 @@ local function renderLocalList(ctx)
     for i = s, e do
         local app, y = list[i], top + (i - s)
         local okT, tStr = pcall(app.title, ctx)
-        local tag = app.system and ctx.tr("st_sys") or ctx.tr("st_3rd")
+        local tag, tagCol = appTagInfo(ctx, app)
         local ver = "v" .. tostring(app.version or "1.0")
         b.setCursorPos(1, y)
-        b.setTextColor(app.system and colors.cyan or colors.lime)
+        b.setTextColor(tagCol)
         b.write("[" .. tag .. "]")
         local used = ui.ulen("[" .. tag .. "]") + 1
         b.setTextColor(colors.white)
@@ -374,9 +386,13 @@ local function renderCloudList(ctx)
         end
         local aw = ui.ulen(actLbl)
         local rowBg = ((i - s) % 2 == 0) and colors.gray or colors.black
+        local cTag, cTagCol = appTagInfo(ctx, item)
+        local pfx = "[" .. cTag .. "]"
+        local pfxW = ui.ulen(pfx)
         b.setCursorPos(2, y) b.setBackgroundColor(rowBg) b.write(string.rep(" ", w - 2))
-        b.setCursorPos(2, y) b.setTextColor(colors.white)
-        b.write(" " .. ui.clip(resolveCloudName(ctx, item), math.max(4, w - aw - 4)))
+        b.setCursorPos(2, y) b.setTextColor(cTagCol) b.write(pfx)
+        b.setTextColor(colors.white)
+        b.write(" " .. ui.clip(resolveCloudName(ctx, item), math.max(3, w - aw - pfxW - 3)))
         b.setBackgroundColor(colors.black)
         ui.addHit(2, w - aw - 1, y, y, "st_cld_pick", item)
         ui.btn(w - aw, y, actLbl, actBg, actFg, "st_cld_pick", item)
@@ -420,7 +436,7 @@ end
 
 return {
     id = "store",
-    version = "10.7.0",
+    version = "10.8.0",
     order = 60,
     system = true,
     author = "StealthOS",
