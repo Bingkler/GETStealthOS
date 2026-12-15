@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.9 UI 渲染引擎 ("Midnight Glass" 视觉大修)
+-- Stealth OS v10.9.1 UI 渲染引擎 ("Midnight Glass" 视觉大修)
 -- 特性：
 --   1. 三套内置高级调色板主题（午夜暗蓝 Midnight / 赛博霓虹 Cyber / 经典原版 Classic）
 --   2. 现代化分体色条暗色卡片（Split-Accent Card Tiles），彻底告别刺眼大色块
@@ -36,42 +36,54 @@ local PALETTES = {
         [colors.pink]      = 0xF472B6  -- 樱花粉
     },
     cyber = {
-        [colors.black]     = 0x070812, -- 极深星空黑
-        [colors.gray]      = 0x151932, -- 深靛蓝赛博卡片
-        [colors.brown]     = 0x262C52, -- 赛博网格线/次级面板
-        [colors.lightGray] = 0x8E97C2, -- 霓虹冷灰
-        [colors.white]     = 0xF8FAFC, -- 亮白
-        [colors.blue]      = 0x3B82F6, -- 赛博亮蓝
-        [colors.lightBlue] = 0x60A5FA, -- 冰蓝
+        [colors.black]     = 0x0D061A, -- 赛博暗夜紫黑底
+        [colors.gray]      = 0x1E1138, -- 赛博霓虹深紫卡片
+        [colors.brown]     = 0x341E5E, -- 赛博高亮紫边框
+        [colors.lightGray] = 0xA78BFA, -- 薰衣草紫灰次级字
+        [colors.white]     = 0xFDF4FF, -- 霓虹柔白
+        [colors.blue]      = 0x6366F1, -- 电光靛蓝
+        [colors.lightBlue] = 0x00F0FF, -- 激光赛博青
         [colors.cyan]      = 0x00E5FF, -- 霓虹青
-        [colors.lime]      = 0x00E676, -- 霓虹翡翠绿
-        [colors.green]     = 0x0F766E, -- 暗青绿
-        [colors.yellow]    = 0xFFE066, -- 霓虹亮黄
-        [colors.orange]    = 0xFF8A00, -- 激光橙
-        [colors.red]       = 0xFF3366, -- 赛博桃红
-        [colors.magenta]   = 0xE040FB, -- 霓虹紫红
-        [colors.purple]    = 0xA855F7, -- 电子紫
-        [colors.pink]      = 0xFF6EC7  -- 荧光粉
+        [colors.lime]      = 0x39FF14, -- 荧光赛博绿
+        [colors.green]     = 0x10B981, -- 翡翠绿
+        [colors.yellow]    = 0xFFE600, -- 高能霓虹黄
+        [colors.orange]    = 0xFF6B00, -- 赛博烈橙
+        [colors.red]       = 0xFF2A6D, -- 赛博霓虹桃红
+        [colors.magenta]   = 0xFF2E97, -- 荧光洋红
+        [colors.purple]    = 0xC026D3, -- 电子亮紫
+        [colors.pink]      = 0xFF77E9  -- 霓虹粉
     }
 }
+
+local function setPalRgb(col, r, g, b)
+    if UI.buf and UI.buf.setPaletteColor then
+        pcall(UI.buf.setPaletteColor, col, r, g, b)
+    end
+    if term.setPaletteColor then
+        pcall(term.setPaletteColor, col, r, g, b)
+    end
+end
 
 function UI.applyTheme(themeId)
     if themeId ~= "midnight" and themeId ~= "cyber" and themeId ~= "classic" then
         themeId = "midnight"
     end
     UI.theme = themeId
-    if not (term.isColor and term.isColor() and term.setPaletteColor) then return end
+    if not (term.isColor and term.isColor()) then return end
 
     local pal = PALETTES[themeId]
     if pal then
         for col, hex in pairs(pal) do
-            pcall(term.setPaletteColor, col, hex)
+            local r = (math.floor(hex / 65536) % 256) / 255
+            local g = (math.floor(hex / 256) % 256) / 255
+            local b = (hex % 256) / 255
+            setPalRgb(col, r, g, b)
         end
     elseif term.nativePaletteColor then
         for i = 0, 15 do
             local col = 2 ^ i
             local r, g, b = term.nativePaletteColor(col)
-            if r then pcall(term.setPaletteColor, col, r, g, b) end
+            if r then setPalRgb(col, r, g, b) end
         end
     end
 end
@@ -116,6 +128,7 @@ end
 function UI.init()
     UI.detectCharMode()
     UI.w, UI.h = term.getSize()
+    UI.applyTheme(UI.theme)
     UI.buf = window.create(term.current(), 1, 1, UI.w, UI.h, false)
     UI.applyTheme(UI.theme)
 end
