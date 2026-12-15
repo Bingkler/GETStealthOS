@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.4 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.6 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
@@ -418,7 +418,7 @@ end
 
 return {
     id = "store",
-    version = "10.4.0",
+    version = "10.6.0",
     order = 60,
     system = true,
     author = "StealthOS",

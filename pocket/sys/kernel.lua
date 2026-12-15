@@ -541,9 +541,18 @@ local function renderLangSetup()
     for i, lg in ipairs(LANG.LIST) do
         UI.btn(3, 6 + (i - 1) * 3, UI.center(lg.name, bw), lg.col, colors.black, "sys_pick_lang", lg.id)
     end
+    if w >= 34 then
+        b.setCursorPos(1, 15) b.setTextColor(colors.cyan)
+        b.write(UI.center("Present By Bingkler（冰可乐 敬献）", w))
+    else
+        b.setCursorPos(1, 15) b.setTextColor(colors.cyan)
+        b.write(UI.center("Present By Bingkler", w))
+        b.setCursorPos(1, 16) b.setTextColor(colors.yellow)
+        b.write(UI.center("冰可乐 敬献", w))
+    end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.5 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.6 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -829,7 +838,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.5.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.6.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)

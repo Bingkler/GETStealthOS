@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v10.4 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v10.6 (/apps/setting.lua)
 -- 含：本地应用临时锁、二级语言菜单、云端与本地节点绑定/解绑、系统更新与定时自动检查
 -- ==========================================
 
@@ -111,7 +111,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.4.0"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.6.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -144,8 +144,21 @@ local function renderUpdateMenu(ctx)
     local msg = (st.status.msg ~= "" and st.status.msg) or (upd and upd.lastStatus) or ""
     local fb = {}
     ui.pushWrapped(fb, "", msg, st.status.ok and colors.lime or colors.red, cardW)
-    for i = 1, math.min(3, #fb) do
-        b.setCursorPos(2, 14 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, cardW))
+    for i = 1, math.min(2, #fb) do
+        b.setCursorPos(2, 13 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, cardW))
+    end
+
+    if w >= 34 then
+        b.setCursorPos(1, 17) b.setTextColor(colors.cyan)
+        b.write(ui.center(ctx.tr("credit_full"), w))
+    else
+        b.setCursorPos(1, 16) b.setTextColor(colors.cyan)
+        b.write(ui.center(ctx.tr("credit_en"), w))
+        local csub = ctx.tr("credit_sub")
+        if csub ~= "" then
+            b.setCursorPos(1, 17) b.setTextColor(colors.yellow)
+            b.write(ui.center(csub, w))
+        end
     end
 
     ui.footerBar(colors.gray)
@@ -189,17 +202,42 @@ local function renderMain(ctx)
     ui.btn(2,      16, ui.center(ctx.tr("set_chg_pin"), bw), colors.orange, colors.black, "set_chg_pin", nil)
     ui.btn(3 + bw, 16, ui.center(ctx.tr("open"),        bw), colors.gray,   colors.white, "set_unlock_all", nil)
 
-    local fb = {}
-    ui.pushWrapped(fb, "", st.status.msg ~= "" and st.status.msg or ctx.tr("set_hint"), st.status.ok and colors.lime or colors.red, w - 2)
-    for i = 1, math.min(2, #fb) do b.setCursorPos(2, 17 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, w - 2)) end
+    if st.status.msg ~= "" then
+        local fb = {}
+        ui.pushWrapped(fb, "", st.status.msg, st.status.ok and colors.lime or colors.red, w - 2)
+        for i = 1, math.min(2, #fb) do
+            b.setCursorPos(2, 17 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, w - 2))
+        end
+    else
+        if w >= 34 then
+            b.setCursorPos(1, 18) b.setTextColor(colors.cyan)
+            b.write(ui.center(ctx.tr("credit_full"), w))
+        else
+            b.setCursorPos(1, 18) b.setTextColor(colors.cyan)
+            b.write(ui.center(ctx.tr("credit_en"), w))
+            local csub = ctx.tr("credit_sub")
+            if csub ~= "" then
+                b.setCursorPos(1, 19) b.setTextColor(colors.yellow)
+                b.write(ui.center(csub, w))
+            end
+        end
+    end
 
     ui.footerBar(colors.gray)
-    ui.btn(1, h, " " .. ctx.tr("home") .. " ", colors.red, colors.white, "sys_go_home", nil)
+    local hl = " " .. ctx.tr("home") .. " "
+    ui.btn(1, h, hl, colors.red, colors.white, "sys_go_home", nil)
+    local crBar = (w >= 34) and ctx.tr("credit_full") or "By Bingkler"
+    local crX = w - ui.ulen(crBar)
+    if crX > ui.ulen(hl) + 1 then
+        b.setCursorPos(crX, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.white)
+        b.write(crBar)
+        b.setBackgroundColor(colors.black)
+    end
 end
 
 return {
     id = "setting",
-    version = "10.4.0",
+    version = "10.6.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
