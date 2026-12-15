@@ -1,21 +1,21 @@
 -- ==========================================
--- Stealth OS v10.13.1 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
--- 职责：
---   1. 非阻塞后台定时检查（http.request 异步事件，不卡界面也不卡 rednet）：
---      - 检查云端应用商店 (/store/index.json) 是否有已装插件的新版本
---      - 检查系统镜像 (/manifest/pocket.json) 是否有内核/内置应用新版本
---   2. 支持一键 OTA 系统升级（先全部下载并语法预检，全部通过后再原子写入并重启）
+-- Stealth OS v10.13.2 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- 特性：
+--   1. 非阻塞后台定时检查云端商店与系统版本清单
+--   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/pocket.json)，1 次请求拉完所有文件；
+--      自动降级为逐文件下载 + 3 次自动重试 + 复用已拉取清单缓存，彻底解决多文件丢包与误报 JSON 错误
 -- ==========================================
 
 local UPD = {
-    OS_VERSION   = "10.13.1",
+    OS_VERSION   = "10.13.2",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
     MANIFEST_URL = "https://get.stealthos.tech/manifest/pocket.json",
+    BUNDLE_URL   = "https://get.stealthos.tech/bundle/pocket.json",
     GET_BASE     = "https://get.stealthos.tech",
 
     appUpdates     = {},  -- [id] = { id, oldVer, newVer, item }
     appUpdateCount = 0,
-    cloudApps      = nil, -- 最近一次拉取到的云端商店清单缓存
+    cloudApps      = nil,
     osUpdate       = nil, -- nil 或 { version = "10.x.x", files = {...} }
 
     checking       = false,
@@ -25,7 +25,6 @@ local UPD = {
     lastStatus     = "",
     notifiedSig    = ""
 }
-
 
 function UPD.cmpVer(a, b)
     local function parts(s)
@@ -148,7 +147,6 @@ function UPD.tick(ctx)
 
     local t = ctx.now()
     if UPD.nextCheckAt == 0 then
-        -- 开机后延迟 5 秒首次检查，避开启动高峰
         UPD.nextCheckAt = t + 5
         return
     end
@@ -190,6 +188,28 @@ function UPD.handleHttpEvent(ctx, ev, url, handle)
     return false
 end
 
+local function getJsonRetry(ctx, url, tries)
+    local lastCode, lastData = 0, "Network error"
+    for attempt = 1, (tries or 3) do
+        local ok, code, data = ctx.net.httpGetJson(url)
+        if ok and type(data) == "table" then return true, code, data end
+        lastCode, lastData = code, data
+        if attempt < (tries or 3) then sleep(0.6 * attempt) end
+    end
+    return false, lastCode, lastData
+end
+
+local function getTextRetry(ctx, url, tries)
+    local lastCode, lastBody = 0, "Network error"
+    for attempt = 1, (tries or 3) do
+        local ok, code, body = ctx.net.httpGet(url)
+        if ok and type(body) == "string" and #body > 0 then return true, code, body end
+        lastCode, lastBody = code, body
+        if attempt < (tries or 3) then sleep(0.6 * attempt) end
+    end
+    return false, lastCode, lastBody
+end
+
 function UPD.checkNowSync(ctx)
     if not ctx.net.httpEnabled() then
         UPD.lastStatus = ctx.tr("st_no_http")
@@ -200,12 +220,12 @@ function UPD.checkNowSync(ctx)
     UPD.lastStatus = ctx.tr("upd_checking")
     ctx.redraw()
 
-    local ok1, _, data1 = ctx.net.httpGetJson(UPD.STORE_URL)
+    local ok1, _, data1 = getJsonRetry(ctx, UPD.STORE_URL, 2)
     if ok1 and type(data1) == "table" and type(data1.apps) == "table" then
         UPD.cloudApps = data1.apps
     end
 
-    local ok2, _, data2 = ctx.net.httpGetJson(UPD.MANIFEST_URL)
+    local ok2, _, data2 = getJsonRetry(ctx, UPD.MANIFEST_URL, 2)
     if ok2 and type(data2) == "table" and type(data2.version) == "string" and type(data2.files) == "table" then
         if data2.version ~= "" and UPD.cmpVer(data2.version, UPD.OS_VERSION) > 0 then
             UPD.osUpdate = { version = data2.version, files = data2.files }
@@ -219,16 +239,64 @@ function UPD.checkNowSync(ctx)
     return (ok1 or ok2), UPD.lastStatus
 end
 
--- 一键系统 OTA 升级（原子预检：全部下载并编译校验通过后再写入磁盘并重启）
+local function validateAndWrite(downloaded, onStep)
+    for _, d in ipairs(downloaded) do
+        if d.path:match("%.lua$") then
+            local fn, cerr = load(d.body, d.path)
+            if not fn then
+                return false, "Syntax: " .. d.path .. " (" .. tostring(cerr):sub(1, 18) .. ")"
+            end
+        end
+    end
+    if onStep then onStep("Writing " .. tostring(#downloaded) .. " files...") end
+    for _, d in ipairs(downloaded) do
+        local dir = fs.getDir(d.path)
+        if dir and dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
+        local f = fs.open(d.path, "w")
+        if not f then return false, "Write fail: " .. d.path end
+        f.write(d.body)
+        f.close()
+    end
+    return true, nil
+end
+
+-- 一键系统 OTA 升级（优先单请求打包通道 /bundle/pocket.json，自动降级为 3 次重试逐文件下载）
 function UPD.applyOsUpdate(ctx, onStep)
     if not ctx.net.httpEnabled() then
         return false, ctx.tr("st_no_http")
     end
-    if onStep then onStep(ctx.tr("stg_fetch") or "Fetching manifest...") end
 
-    local ok, _, manifest = ctx.net.httpGetJson(UPD.MANIFEST_URL)
+    -- 通道 1：单请求打包下载（1 次 HTTP 请求下载全部 16 个文件，彻底避免多请求中途断连）
+    if onStep then onStep("Downloading OS bundle...") end
+    local bok, _, bdata = getJsonRetry(ctx, UPD.BUNDLE_URL, 2)
+    if bok and type(bdata) == "table" and bdata.ok and type(bdata.files) == "table" and #bdata.files > 0 then
+        local downloaded = {}
+        local validBundle = true
+        for _, item in ipairs(bdata.files) do
+            if type(item) == "table" and type(item.path) == "string" and type(item.content) == "string" and #item.content > 0 then
+                table.insert(downloaded, { path = item.path, body = item.content })
+            else
+                validBundle = false
+                break
+            end
+        end
+        if validBundle and #downloaded > 0 then
+            local wok, werr = validateAndWrite(downloaded, onStep)
+            if not wok then return false, werr end
+            return true, tostring(bdata.version or "latest")
+        end
+    end
+
+    -- 通道 2：回退至 manifest + 逐文件 3 次重试下载（优先复拉清单，失败时复用已缓存的 UPD.osUpdate）
+    if onStep then onStep("Fetching manifest...") end
+    local ok, code, manifest = getJsonRetry(ctx, UPD.MANIFEST_URL, 3)
     if not ok or type(manifest) ~= "table" or type(manifest.files) ~= "table" then
-        return false, ctx.tr("st_bad_json")
+        if UPD.osUpdate and type(UPD.osUpdate.files) == "table" and #UPD.osUpdate.files > 0 then
+            manifest = UPD.osUpdate
+        else
+            local errHint = (type(manifest) == "string" and manifest ~= "") and manifest or ("HTTP " .. tostring(code))
+            return false, "Manifest err: " .. errHint
+        end
     end
 
     local files = manifest.files
@@ -245,28 +313,16 @@ function UPD.applyOsUpdate(ctx, onStep)
         if onStep then
             onStep(string.format("[%d/%d] %s", i, total, path))
         end
-        local fok, _, body = ctx.net.httpGet(url)
-        if not fok or type(body) ~= "string" or #body == 0 then
-            return false, "DL fail: " .. path
-        end
-        if path:match("%.lua$") then
-            local fn, cerr = load(body, path)
-            if not fn then
-                return false, "Syntax err: " .. path .. " (" .. tostring(cerr):sub(1, 18) .. ")"
-            end
+        local fok, fcode, body = getTextRetry(ctx, url, 3)
+        if not fok then
+            local reason = (type(body) == "string" and body ~= "") and body or ("HTTP " .. tostring(fcode))
+            return false, "DL fail " .. path .. ": " .. reason
         end
         table.insert(downloaded, { path = path, body = body })
     end
 
-    for _, d in ipairs(downloaded) do
-        local dir = fs.getDir(d.path)
-        if dir and dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
-        local f = fs.open(d.path, "w")
-        if not f then return false, "Write fail: " .. d.path end
-        f.write(d.body)
-        f.close()
-    end
-
+    local wok, werr = validateAndWrite(downloaded, onStep)
+    if not wok then return false, werr end
     return true, tostring(manifest.version or "latest")
 end
 
