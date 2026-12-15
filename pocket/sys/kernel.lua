@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.4 核心内核 (Kernel)
+-- Stealth OS v10.5 核心内核 (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -29,6 +29,7 @@ local S = {
         locks = { player = false, world = false, rules = false, datapack = false, setting = false },
         cloudUrl = DEFAULT_API,
         autoUpdateMin = 30,
+        appOrder = {},
         cloudActivated = false,
         cloudUser = nil,
         cloudEmail = nil,
@@ -74,6 +75,8 @@ local S = {
 
     activeAppId = nil,
     deskPage = 1,
+    deskEdit = false,
+    deskEditSel = nil,
     deskMsg = nil, deskMsgUntil = 0,
     desktopInfo = { playerCount = 0, daytime = 0, pendingCount = 0 },
     appCrash = nil
@@ -129,6 +132,7 @@ local function loadCfg()
                     S.cfg.cloudToken = t.cloudToken
                     if type(t.cloudTags) == "table" then S.cfg.cloudTags = t.cloudTags end
                     if type(t.autoUpdateMin) == "number" then S.cfg.autoUpdateMin = t.autoUpdateMin end
+                    if type(t.appOrder) == "table" then S.cfg.appOrder = t.appOrder end
                     S.cfg.localPrompted = (t.localPrompted == true)
                     S.cfg.localNodeId = t.localNodeId
                     S.cfg.localServerName = t.localServerName
@@ -244,6 +248,7 @@ local function lockNow()
     S.pinMode, S.pinInput = "boot", ""
     S.pinMsg, S.pinMsgCol = tr("pin_locked_m"), colors.yellow
     S.pendingApp, S.tempNewPin, S.ownerMode = nil, nil, nil
+    S.deskEdit, S.deskEditSel = false, nil
     S.probe.state = nil
     syncMode()
 end
@@ -294,6 +299,7 @@ local function logoutCloud()
     S.cfg.cloudTags = {}
     S.cfg.localPrompted = false
     saveCfg()
+    S.deskEdit, S.deskEditSel = false, nil
     S.cld.pass, S.cld.pass2, S.cld.code, S.cld.msg = "", "", "", ""
     S.cld.tab, S.cld.focus = "login", "acc"
 end
@@ -537,7 +543,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.4 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.5 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -652,14 +658,29 @@ local function renderDesktop()
     local b, w, h = UI.buf, UI.w, UI.h
     local sigOk = NET.sigInfo()
     local isLocal = (S.auth.status == "active")
-    local clk = (isLocal and sigOk) and clockStr(S.desktopInfo.daytime) or "CLOUD"
-    UI.header(ctx, " " .. clk .. " STEALTH OS", colors.gray, colors.white, true)
+    local edit = (S.deskEdit == true)
+
+    if edit then
+        UI.header(ctx, tr("sort_title"), colors.orange, colors.black, false)
+    else
+        local clk = (isLocal and sigOk) and clockStr(S.desktopInfo.daytime) or "CLOUD"
+        UI.header(ctx, " " .. clk .. " STEALTH OS", colors.gray, colors.white, true)
+    end
 
     local deskApps = AM.getDesktopApps(ctx)
     local perPage = 6
     local totPages = math.max(1, math.ceil(#deskApps / perPage))
     if S.deskPage > totPages then S.deskPage = totPages end
     if S.deskPage < 1 then S.deskPage = 1 end
+
+    -- 若编辑模式选中的 App 已被隐藏/卸载，自动清除选中
+    local selIdx, selApp = nil, nil
+    if edit and S.deskEditSel then
+        for idx, a in ipairs(deskApps) do
+            if a.id == S.deskEditSel then selIdx, selApp = idx, a break end
+        end
+        if not selIdx then S.deskEditSel = nil end
+    end
 
     local tw = math.floor((w - 4) / 2)
     local startIdx = (S.deskPage - 1) * perPage + 1
@@ -674,10 +695,17 @@ local function renderDesktop()
         local allowed = AM.canAccess(ctx, app)
         local locked = (S.cfg.locks[app.id] == true)
         local ic = app.icon or {}
-        local bg = allowed and (ic.bg or colors.blue) or colors.gray
-        local icFg = allowed and (ic.iconFg or colors.white) or colors.lightGray
-        local ttFg = allowed and (ic.titleFg or colors.white) or colors.lightGray
-        local sbFg = allowed and (ic.subFg or colors.lightGray) or colors.lightGray
+        local isSel = edit and (S.deskEditSel == app.id)
+
+        local bg, icFg, ttFg, sbFg
+        if isSel then
+            bg, icFg, ttFg, sbFg = colors.yellow, colors.black, colors.black, colors.red
+        else
+            bg   = allowed and (ic.bg or colors.blue) or colors.gray
+            icFg = allowed and (ic.iconFg or colors.white) or colors.lightGray
+            ttFg = allowed and (ic.titleFg or colors.white) or colors.lightGray
+            sbFg = allowed and (ic.subFg or colors.lightGray) or colors.lightGray
+        end
 
         local okT, titleStr = pcall(app.title, ctx)
         local okS, subStr = pcall(app.subtitle or function() return "" end, ctx)
@@ -685,56 +713,98 @@ local function renderDesktop()
         subStr = (okS and subStr) or ""
 
         local badgeTxt, badgeCol = nil, nil
-        if not allowed then
-            badgeTxt = (app.localOnly and not isLocal) and tr("loc_no_node") or tr("disabled")
-            badgeCol = colors.black
-        elseif locked then
-            badgeTxt = tr("locked")
-            badgeCol = (bg == colors.orange or bg == colors.lime) and colors.red or colors.yellow
-        elseif app.id == "store" and (UPD.appUpdateCount or 0) > 0 then
-            badgeTxt = tr("upd_badge_app", UPD.appUpdateCount)
-            badgeCol = colors.yellow
-        elseif app.id == "setting" and UPD.osUpdate ~= nil then
-            badgeTxt = tr("upd_badge_os")
-            badgeCol = colors.yellow
+        if edit then
+            if isSel then
+                badgeTxt, badgeCol = tr("sort_sel_badge"), colors.red
+            else
+                badgeTxt = "#" .. tostring(i)
+                badgeCol = (bg == colors.orange or bg == colors.lime or bg == colors.yellow) and colors.black or colors.yellow
+            end
+        else
+            if not allowed then
+                badgeTxt = (app.localOnly and not isLocal) and tr("loc_no_node") or tr("disabled")
+                badgeCol = colors.black
+            elseif locked then
+                badgeTxt = tr("locked")
+                badgeCol = (bg == colors.orange or bg == colors.lime) and colors.red or colors.yellow
+            elseif app.id == "store" and (UPD.appUpdateCount or 0) > 0 then
+                badgeTxt = tr("upd_badge_app", UPD.appUpdateCount)
+                badgeCol = colors.yellow
+            elseif app.id == "setting" and UPD.osUpdate ~= nil then
+                badgeTxt = tr("upd_badge_os")
+                badgeCol = colors.yellow
+            end
         end
 
-        UI.smallTile(tx, ty, tw, bg, icFg, ttFg, sbFg, ic.glyph or "[*]", titleStr, subStr, badgeTxt, badgeCol, "sys_open_app", app.id)
+        UI.smallTile(tx, ty, tw, bg, icFg, ttFg, sbFg, ic.glyph or "[*]", titleStr, subStr, badgeTxt, badgeCol,
+            edit and "sys_sort_pick" or "sys_open_app", app.id)
     end
 
-    -- 第 15-16 行：桌面底部状态卡片（左竖条指示云端/本地节点在线状态）
-    local cardBarCol = isLocal and (sigOk and colors.lime or colors.yellow) or colors.cyan
-    for r = 15, 16 do
-        b.setCursorPos(2, r) b.setBackgroundColor(cardBarCol) b.write(" ")
-        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
-    end
+    -- 第 15-16 行：编辑模式操作卡片 / 正常模式云端与节点状态卡片
+    if edit then
+        for r = 15, 16 do
+            b.setCursorPos(2, r) b.setBackgroundColor(colors.orange) b.write(" ")
+            b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+        end
+        b.setBackgroundColor(colors.gray)
+        if selApp and selIdx then
+            local okT, tStr = pcall(selApp.title, ctx)
+            b.setCursorPos(4, 15) b.setTextColor(colors.yellow)
+            b.write(UI.clip(tr("sort_sel_lbl", (okT and tStr) or selApp.id, selIdx), w - 5))
 
-    local pendingCnt = (isLocal and S.auth.isMaster and (S.desktopInfo.pendingCount or 0) or 0)
-    local badgeRes = 0
-    if pendingCnt > 0 then
-        local bl = " " .. tr("req_badge", pendingCnt) .. " "
-        badgeRes = UI.ulen(bl) + 1
-        UI.btn(w - UI.ulen(bl), 15, bl, colors.yellow, colors.black, "sys_open_app", "devices")
-    end
-    b.setBackgroundColor(colors.gray)
-    b.setCursorPos(4, 15) b.setTextColor(colors.lightGray) b.write(tr("set_cloud_acc"))
-    b.setTextColor(colors.white)
-    b.write(UI.clip(tostring(S.cfg.cloudUser or "?"), w - 4 - UI.ulen(tr("set_cloud_acc")) - badgeRes))
-
-    b.setCursorPos(4, 16)
-    if isLocal then
-        b.setTextColor(sigOk and colors.lime or colors.yellow)
-        b.write(UI.clip(tr("set_node_stat") .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or ""), w - 5))
+            local canPrev = selIdx > 1
+            local canNext = selIdx < #deskApps
+            local pl, nl, tl = " " .. tr("sort_mv_prev") .. " ", " " .. tr("sort_mv_next") .. " ", " " .. tr("sort_mv_top") .. " "
+            local pw, nw, tlw = UI.ulen(pl), UI.ulen(nl), UI.ulen(tl)
+            local bx = 4
+            UI.btn(bx, 16, pl, canPrev and colors.lightBlue or colors.black, canPrev and colors.black or colors.gray, "sys_sort_mv", -1)
+            bx = bx + pw + 1
+            UI.btn(bx, 16, nl, canNext and colors.lightBlue or colors.black, canNext and colors.black or colors.gray, "sys_sort_mv", 1)
+            bx = bx + nw + 1
+            if bx + tlw - 1 <= w - 1 then
+                UI.btn(bx, 16, tl, canPrev and colors.lime or colors.black, canPrev and colors.black or colors.gray, "sys_sort_top", nil)
+            end
+        else
+            b.setCursorPos(4, 15) b.setTextColor(colors.white)     b.write(UI.clip(tr("sort_pick_hint"), w - 5))
+            b.setCursorPos(4, 16) b.setTextColor(colors.lightGray) b.write(UI.clip(tr("sort_tip"), w - 5))
+        end
+        b.setBackgroundColor(colors.black)
     else
-        b.setTextColor(colors.cyan)
-        b.write(UI.clip(tr("set_node_stat") .. tr("loc_cloud_mode"), w - 5))
+        local cardBarCol = isLocal and (sigOk and colors.lime or colors.yellow) or colors.cyan
+        for r = 15, 16 do
+            b.setCursorPos(2, r) b.setBackgroundColor(cardBarCol) b.write(" ")
+            b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+        end
+
+        local pendingCnt = (isLocal and S.auth.isMaster and (S.desktopInfo.pendingCount or 0) or 0)
+        local badgeRes = 0
+        if pendingCnt > 0 then
+            local bl = " " .. tr("req_badge", pendingCnt) .. " "
+            badgeRes = UI.ulen(bl) + 1
+            UI.btn(w - UI.ulen(bl), 15, bl, colors.yellow, colors.black, "sys_open_app", "devices")
+        end
+        b.setBackgroundColor(colors.gray)
+        b.setCursorPos(4, 15) b.setTextColor(colors.lightGray) b.write(tr("set_cloud_acc"))
+        b.setTextColor(colors.white)
+        b.write(UI.clip(tostring(S.cfg.cloudUser or "?"), w - 4 - UI.ulen(tr("set_cloud_acc")) - badgeRes))
+
+        b.setCursorPos(4, 16)
+        if isLocal then
+            b.setTextColor(sigOk and colors.lime or colors.yellow)
+            b.write(UI.clip(tr("set_node_stat") .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or ""), w - 5))
+        else
+            b.setTextColor(colors.cyan)
+            b.write(UI.clip(tr("set_node_stat") .. tr("loc_cloud_mode"), w - 5))
+        end
+        b.setBackgroundColor(colors.black)
     end
-    b.setBackgroundColor(colors.black)
 
     -- 第 17 行：提示或弹窗
     b.setCursorPos(1, 17)
     if S.deskMsg and now() <= S.deskMsgUntil then
         b.setTextColor(colors.yellow) b.write(UI.center(S.deskMsg, w))
+    elseif edit then
+        b.setTextColor(colors.orange) b.write(UI.center(tr("sort_tip"), w))
     else
         b.setTextColor(colors.gray) b.write(UI.center(tr("desk_tap"), w))
     end
@@ -748,9 +818,20 @@ local function renderDesktop()
         UI.btn(w - UI.ulen(nl), 18, nl, S.deskPage < totPages and colors.lightBlue or colors.gray, colors.black, "sys_desk_next", nil)
     end
 
+    -- 第 20 行：底栏
     UI.footerBar(colors.gray)
-    b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("=== STEALTH OS v10 ===", w))
+    if edit then
+        local rl = " " .. tr("sort_reset") .. " "
+        local dl = " " .. tr("sort_done") .. " "
+        UI.btn(1, h, rl, colors.orange, colors.black, "sys_sort_reset", nil)
+        UI.btn(w - UI.ulen(dl) + 1, h, dl, colors.lime, colors.black, "sys_sort_done", nil)
+    else
+        local sl = " " .. tr("desk_sort_btn") .. " "
+        local sw = UI.ulen(sl)
+        b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
+        b.write(UI.clip("STEALTH OS v10.5", w - sw - 2))
+        UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
+    end
     b.setBackgroundColor(colors.black)
 end
 
@@ -1057,6 +1138,33 @@ local function handleClick(x, y)
     elseif k == "sys_open_app" then openApp(v) return true
     elseif k == "sys_desk_prev" then S.deskPage = math.max(1, S.deskPage - 1) return true
     elseif k == "sys_desk_next" then S.deskPage = S.deskPage + 1 return true
+    elseif k == "sys_sort_enter" then S.deskEdit, S.deskEditSel = true, nil return true
+    elseif k == "sys_sort_done" then S.deskEdit, S.deskEditSel = false, nil return true
+    elseif k == "sys_sort_reset" then
+        AM.resetOrder(ctx)
+        S.deskEditSel, S.deskPage = nil, 1
+        S.deskMsg, S.deskMsgUntil = tr("sort_reset_ok"), now() + 2.5
+        return true
+    elseif k == "sys_sort_pick" then
+        if not S.deskEditSel then
+            S.deskEditSel = v
+        elseif S.deskEditSel == v then
+            S.deskEditSel = nil
+        else
+            if AM.swapOrder(ctx, S.deskEditSel, v) then
+                S.deskMsg, S.deskMsgUntil = tr("sort_swapped"), now() + 2.0
+            end
+            S.deskEditSel = nil
+        end
+        return true
+    elseif k == "sys_sort_mv" and S.deskEditSel then
+        local newIdx = AM.moveOrder(ctx, S.deskEditSel, v)
+        if newIdx then S.deskPage = math.ceil(newIdx / 6) end
+        return true
+    elseif k == "sys_sort_top" and S.deskEditSel then
+        local newIdx = AM.moveOrderTop(ctx, S.deskEditSel)
+        if newIdx then S.deskPage = 1 end
+        return true
     elseif k == "sys_pick_lang" then
         S.cfg.lang, S.cfg.langSet, S.setupLang = v, true, false
         saveCfg()
@@ -1236,6 +1344,19 @@ function K.boot()
                 if p1:match("^[%w_]$") and #S.ownerInput < 16 then S.ownerInput = S.ownerInput .. p1 render() end
             elseif S.pinMode ~= nil then
                 if p1:match("^%d$") then submitDigit(p1) render() end
+            elseif (not S.activeAppId) and S.deskEdit and S.probe.state == nil then
+                if p1 == keys.escape then
+                    S.deskEdit, S.deskEditSel = false, nil
+                    render()
+                elseif S.deskEditSel and (p1 == keys.left or p1 == keys.up) then
+                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, -1)
+                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
+                    render()
+                elseif S.deskEditSel and (p1 == keys.right or p1 == keys.down) then
+                    local newIdx = AM.moveOrder(ctx, S.deskEditSel, 1)
+                    if newIdx then S.deskPage = math.ceil(newIdx / 6) end
+                    render()
+                end
             elseif S.activeAppId and not S.appCrash then
                 local app = AM.get(S.activeAppId)
                 if app and type(app.onChar) == "function" then

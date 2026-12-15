@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.0 动态应用管理器 (/apps/*.lua)
+-- Stealth OS v10.5 动态应用管理器 (/apps/*.lua)
 -- 支持开机自动扫描、权限校验、热重载、云端安装与卸载
 -- ==========================================
 
@@ -87,7 +87,96 @@ function AM.getDesktopApps(ctx)
             end
         end
     end
+    local custom = ctx and ctx.cfg and ctx.cfg.appOrder
+    if type(custom) == "table" and #custom > 0 then
+        local rank = {}
+        for i, id in ipairs(custom) do
+            if type(id) == "string" and rank[id] == nil then rank[id] = i end
+        end
+        table.sort(out, function(a, b)
+            local ra, rb = rank[a.id], rank[b.id]
+            if ra and rb then return ra < rb end
+            if ra then return true end
+            if rb then return false end
+            if a.order ~= b.order then return a.order < b.order end
+            return tostring(a.id) < tostring(b.id)
+        end)
+    end
     return out
+end
+
+local function buildNormalizedOrder(ctx)
+    local vis = AM.getDesktopApps(ctx)
+    local arr, seen = {}, {}
+    for _, app in ipairs(vis) do
+        table.insert(arr, app.id)
+        seen[app.id] = true
+    end
+    local visCount = #arr
+    -- 保留当前未显示但用户曾排序过的应用（例如仅本地管理员可见的 devices）
+    local old = ctx.cfg.appOrder
+    if type(old) == "table" then
+        for _, id in ipairs(old) do
+            if type(id) == "string" and not seen[id] then
+                table.insert(arr, id)
+                seen[id] = true
+            end
+        end
+    end
+    return arr, visCount
+end
+
+function AM.swapOrder(ctx, idA, idB)
+    if not idA or not idB or idA == idB then return false end
+    local arr, visCount = buildNormalizedOrder(ctx)
+    local idxA, idxB = nil, nil
+    for i = 1, visCount do
+        if arr[i] == idA then idxA = i
+        elseif arr[i] == idB then idxB = i end
+    end
+    if not idxA or not idxB then return false end
+    arr[idxA], arr[idxB] = arr[idxB], arr[idxA]
+    ctx.cfg.appOrder = arr
+    ctx.saveCfg()
+    return true
+end
+
+function AM.moveOrder(ctx, id, delta)
+    if not id or not delta or delta == 0 then return nil end
+    local arr, visCount = buildNormalizedOrder(ctx)
+    local idx = nil
+    for i = 1, visCount do
+        if arr[i] == id then idx = i break end
+    end
+    if not idx then return nil end
+    local target = math.max(1, math.min(visCount, idx + delta))
+    if target == idx then return idx end
+    table.remove(arr, idx)
+    table.insert(arr, target, id)
+    ctx.cfg.appOrder = arr
+    ctx.saveCfg()
+    return target
+end
+
+function AM.moveOrderTop(ctx, id)
+    if not id then return nil end
+    local arr, visCount = buildNormalizedOrder(ctx)
+    local idx = nil
+    for i = 1, visCount do
+        if arr[i] == id then idx = i break end
+    end
+    if not idx or idx == 1 then return idx end
+    table.remove(arr, idx)
+    table.insert(arr, 1, id)
+    ctx.cfg.appOrder = arr
+    ctx.saveCfg()
+    return 1
+end
+
+function AM.resetOrder(ctx)
+    ctx.cfg.appOrder = {}
+    ctx.saveCfg()
+    return true
 end
 
 function AM.installCode(id, codeStr)
