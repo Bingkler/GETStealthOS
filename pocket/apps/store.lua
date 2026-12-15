@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.2 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.3 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
@@ -40,6 +40,16 @@ local function isOfficialUrl(url)
         or low:find("^https://api%.stealthos%.tech/") ~= nil
 end
 
+local function resolveCloudName(ctx, item)
+    if type(item) ~= "table" then return "?" end
+    local i18n = item.name_i18n
+    if type(i18n) == "table" then
+        local nm = i18n[ctx.cfg.lang] or i18n.en or i18n.zh_cn
+        if type(nm) == "string" and nm ~= "" then return nm end
+    end
+    return tostring(item.name or item.id or "?")
+end
+
 local function resolveAppDesc(ctx, app, cloudItem)
     if app and app.description then
         if type(app.description) == "function" then
@@ -49,8 +59,15 @@ local function resolveAppDesc(ctx, app, cloudItem)
             return app.description
         end
     end
-    if cloudItem and type(cloudItem.description) == "string" and cloudItem.description ~= "" then
-        return cloudItem.description
+    if type(cloudItem) == "table" then
+        local di = cloudItem.desc_i18n
+        if type(di) == "table" then
+            local dt = di[ctx.cfg.lang] or di.en or di.zh_cn
+            if type(dt) == "string" and dt ~= "" then return dt end
+        end
+        if type(cloudItem.description) == "string" and cloudItem.description ~= "" then
+            return cloudItem.description
+        end
     end
     return ctx.tr("st_no_desc")
 end
@@ -197,9 +214,16 @@ local function renderLocalDetail(ctx, app)
     local tag = app.system and ctx.tr("st_sys") or ctx.tr("st_3rd")
     local author = tostring(app.author or "StealthOS")
 
-    b.setCursorPos(2, 2) b.setTextColor(colors.yellow) b.write(ui.clip(titleStr, w - 2))
-    b.setCursorPos(2, 3) b.setTextColor(colors.cyan)   b.write(ui.clip("ID:" .. app.id .. " v" .. tostring(app.version or "1.0"), w - 2))
-    b.setCursorPos(2, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(ctx.tr("st_type") .. tag .. " | " .. author, w - 2))
+    local accent = (app.icon and app.icon.bg) or (app.system and colors.cyan or colors.lime)
+    for r = 2, 4 do
+        b.setCursorPos(2, r) b.setBackgroundColor(accent) b.write(" ")
+        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+    end
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(4, 2) b.setTextColor(colors.yellow) b.write(ui.clip(titleStr, w - 5))
+    b.setCursorPos(4, 3) b.setTextColor(colors.white)  b.write(ui.clip("v" .. tostring(app.version or "1.0") .. " | " .. app.id, w - 5))
+    b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(tag .. " | " .. author, w - 5))
+    b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
 
     local desc = resolveAppDesc(ctx, app, nil)
@@ -239,11 +263,18 @@ local function renderCloudDetail(ctx, item)
     local installed = ctx.apps.get(item.id)
     local author = tostring(item.author or "StealthOS")
 
-    b.setCursorPos(2, 2) b.setTextColor(colors.yellow) b.write(ui.clip(tostring(item.name or item.id), w - 2))
+    local accent = installed and colors.lime or colors.lightBlue
+    for r = 2, 4 do
+        b.setCursorPos(2, r) b.setBackgroundColor(accent) b.write(" ")
+        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+    end
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(4, 2) b.setTextColor(colors.yellow) b.write(ui.clip(resolveCloudName(ctx, item), w - 5))
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
-    if installed then verLine = verLine .. " | " .. ctx.tr("st_loc_ver") .. tostring(installed.version or "?") end
-    b.setCursorPos(2, 3) b.setTextColor(colors.cyan)      b.write(ui.clip(verLine, w - 2))
-    b.setCursorPos(2, 4) b.setTextColor(colors.lightGray) b.write(ui.clip("ID:" .. tostring(item.id) .. " | " .. author, w - 2))
+    if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
+    b.setCursorPos(4, 3) b.setTextColor(colors.white)     b.write(ui.clip(verLine, w - 5))
+    b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(tostring(item.id) .. " | " .. author, w - 5))
+    b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
 
     local desc = resolveAppDesc(ctx, installed, item)
@@ -338,11 +369,13 @@ local function renderCloudList(ctx)
             actLbl, actBg, actFg = " " .. ctx.tr("st_got") .. " ", colors.gray, colors.white
         end
         local aw = ui.ulen(actLbl)
-        b.setCursorPos(1, y) b.setTextColor(colors.white)
-        b.write(ui.clip(tostring(item.name or item.id), w - aw - 1))
-        -- 点名称区域进详情页，点右侧按钮直接安装/更新或进详情
-        ui.addHit(1, w - aw, y, y, "st_cld_pick", item)
-        ui.btn(w - aw + 1, y, actLbl, actBg, actFg, "st_cld_pick", item)
+        local rowBg = ((i - s) % 2 == 0) and colors.gray or colors.black
+        b.setCursorPos(2, y) b.setBackgroundColor(rowBg) b.write(string.rep(" ", w - 2))
+        b.setCursorPos(2, y) b.setTextColor(colors.white)
+        b.write(" " .. ui.clip(resolveCloudName(ctx, item), math.max(4, w - aw - 4)))
+        b.setBackgroundColor(colors.black)
+        ui.addHit(2, w - aw - 1, y, y, "st_cld_pick", item)
+        ui.btn(w - aw, y, actLbl, actBg, actFg, "st_cld_pick", item)
     end
 
     if tot > 1 then
@@ -368,10 +401,14 @@ local function renderCheck(ctx)
     }
     for i, r in ipairs(rows) do
         local y = 5 + i * 2 - 1
-        b.setCursorPos(2, y) b.setTextColor(colors.lightGray) b.write(ui.clip(r.lbl, 12))
+        local dotCol = (not r.res) and colors.lightGray or (r.res.ok and colors.lime or colors.red)
+        b.setCursorPos(2, y) b.setBackgroundColor(dotCol) b.write(" ")
+        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+        b.setCursorPos(4, y) b.setTextColor(colors.white) b.write(ui.clip(r.lbl, 10))
         local txt = r.res and r.res.text or (st.diag.tested and "..." or "--")
-        local col = (not r.res) and colors.gray or (r.res.ok and colors.lime or colors.red)
+        local col = (not r.res) and colors.lightGray or (r.res.ok and colors.lime or colors.red)
         b.setCursorPos(w - ui.ulen(txt), y) b.setTextColor(col) b.write(txt)
+        b.setBackgroundColor(colors.black)
     end
 
     ui.btn(2, h - 3, ui.center(ctx.tr("st_chk_run"), w - 2), colors.lime, colors.black, "st_run_diag", nil)
@@ -379,7 +416,7 @@ end
 
 return {
     id = "store",
-    version = "10.2.0",
+    version = "10.3.0",
     order = 60,
     system = true,
     author = "StealthOS",

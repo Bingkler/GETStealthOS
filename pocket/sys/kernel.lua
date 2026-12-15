@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.2 核心内核 (Kernel)
+-- Stealth OS v10.3 核心内核 (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -534,7 +534,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.2 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.3 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -693,27 +693,34 @@ local function renderDesktop()
         UI.smallTile(tx, ty, tw, bg, icFg, ttFg, sbFg, ic.glyph or "[*]", titleStr, subStr, badgeTxt, badgeCol, "sys_open_app", app.id)
     end
 
-    -- 第 15 行：云端用户 + 本地待审角标
+    -- 第 15-16 行：桌面底部状态卡片（左竖条指示云端/本地节点在线状态）
+    local cardBarCol = isLocal and (sigOk and colors.lime or colors.yellow) or colors.cyan
+    for r = 15, 16 do
+        b.setCursorPos(2, r) b.setBackgroundColor(cardBarCol) b.write(" ")
+        b.setBackgroundColor(colors.gray) b.write(string.rep(" ", w - 3))
+    end
+
     local pendingCnt = (isLocal and S.auth.isMaster and (S.desktopInfo.pendingCount or 0) or 0)
     local badgeRes = 0
     if pendingCnt > 0 then
         local bl = " " .. tr("req_badge", pendingCnt) .. " "
         badgeRes = UI.ulen(bl) + 1
-        UI.btn(w - UI.ulen(bl) + 1, 15, bl, colors.yellow, colors.black, "sys_open_app", "devices")
+        UI.btn(w - UI.ulen(bl), 15, bl, colors.yellow, colors.black, "sys_open_app", "devices")
     end
-    b.setCursorPos(2, 15) b.setTextColor(colors.lightGray) b.write(tr("set_cloud_acc"))
-    b.setTextColor(colors.cyan)
-    b.write(UI.clip(tostring(S.cfg.cloudUser or "?"), w - 2 - UI.ulen(tr("set_cloud_acc")) - badgeRes))
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(4, 15) b.setTextColor(colors.lightGray) b.write(tr("set_cloud_acc"))
+    b.setTextColor(colors.white)
+    b.write(UI.clip(tostring(S.cfg.cloudUser or "?"), w - 4 - UI.ulen(tr("set_cloud_acc")) - badgeRes))
 
-    -- 第 16 行：本地节点状态
-    b.setCursorPos(2, 16)
+    b.setCursorPos(4, 16)
     if isLocal then
         b.setTextColor(sigOk and colors.lime or colors.yellow)
-        b.write(UI.clip("Node: " .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or ""), w - 2))
+        b.write(UI.clip(tr("set_node_stat") .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or ""), w - 5))
     else
-        b.setTextColor(colors.gray)
-        b.write(UI.clip("Node: " .. tr("loc_cloud_mode"), w - 2))
+        b.setTextColor(colors.cyan)
+        b.write(UI.clip(tr("set_node_stat") .. tr("loc_cloud_mode"), w - 5))
     end
+    b.setBackgroundColor(colors.black)
 
     -- 第 17 行：提示或弹窗
     b.setCursorPos(1, 17)
