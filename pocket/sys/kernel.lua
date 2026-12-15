@@ -210,7 +210,7 @@ local function syncMode()
         if m == "detail" and target then NET.send({ type = "select", player = target })
         else NET.send({ type = "mode", mode = m }) end
     elseif S.cfg.localNodeId or S.probe.state == "pending" or S.ownerMode == "setup" then
-        NET.send({ type = "hello", needPlayers = (S.ownerMode == "setup") })
+        NET.send({ type = "hello", needPlayers = (S.ownerMode == "setup"), cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
     end
 end
 
@@ -221,7 +221,7 @@ local function heartbeat()
         local m, target = desiredServerMode()
         NET.send({ type = "hb", mode = m, player = (m == "detail") and target or nil })
     elseif S.cfg.localNodeId or S.probe.state == "pending" then
-        NET.send({ type = "hello", needPlayers = false })
+        NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
     end
 end
 
@@ -583,7 +583,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.12 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v10.12.1 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -887,7 +887,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.12.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v10.12.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1267,7 +1267,7 @@ local function handleClick(x, y)
             S.ownerMode = "setup"
             S.ownerInput = S.cfg.cloudUser or ""
             S.ownerMsg, S.ownerMsgCol = tr("own_hint"), colors.lightGray
-            NET.send({ type = "hello", needPlayers = true })
+            NET.send({ type = "hello", needPlayers = true, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
             NET.send({ type = "req_players" })
         end
         return true
@@ -1375,7 +1375,7 @@ function K.boot()
             startLocalProbe(false)
         end
         if S.cfg.localNodeId and NET.hasModem then
-            NET.send({ type = "hello", needPlayers = false })
+            NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
         end
     end
     render()
@@ -1399,6 +1399,8 @@ function K.boot()
                         local inv = d.invites[1]
                         local fromU = tostring(inv.from_username or "?")
                         S.deskMsg, S.deskMsgUntil = tr("fc_inv_toast", fromU), now() + 5.0
+                        local spk = peripheral.find("speaker")
+                        if spk and type(spk.playNote) == "function" then pcall(spk.playNote, "bell", 0.8, 18) end
                         if S.auth.status == "active" then
                             NET.send({ type = "fc_notify_self", from = fromU, isInvite = true })
                         end
@@ -1529,7 +1531,7 @@ function K.boot()
                         if type(app.onBgTick) == "function" then pcall(app.onBgTick, ctx) end
                     end
                     -- 每 60 秒检查是否有好友邀请未注册闪聊的本账号下载并注册闪聊
-                    if NET.httpEnabled() and type(S.cfg.cloudToken) == "string" and S.cfg.cloudToken ~= "" and (now() - S.invLastCheck) >= 60 then
+                    if NET.httpEnabled() and type(S.cfg.cloudToken) == "string" and S.cfg.cloudToken ~= "" and (now() - S.invLastCheck) >= 15 then
                         S.invLastCheck = now()
                         pcall(http.request, DEFAULT_API .. "/flashchat/invites", nil, { Authorization = "Bearer " .. S.cfg.cloudToken })
                     end

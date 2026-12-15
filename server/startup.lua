@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.2（地下 Command Computer）
+-- Stealth OS 本地服务端 v10.2.1（地下 Command Computer）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.2.0",
+    VERSION = "10.2.1",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -1504,7 +1504,20 @@ function NET.handleMessage(sid, msg)
     end
 
     if t == "hello" then
-        if S.devices[sid] and msg.lang then S.devices[sid].lang = U.normLang(msg.lang) end
+        local d = S.devices[sid]
+        if d then
+            local changed = false
+            if msg.lang then d.lang = U.normLang(msg.lang) end
+            if type(msg.cloudUser) == "string" and msg.cloudUser ~= "" and d.cloudUser ~= msg.cloudUser then
+                d.cloudUser = msg.cloudUser
+                changed = true
+            end
+            if type(msg.cloudEmail) == "string" and msg.cloudEmail ~= "" and d.cloudEmail ~= msg.cloudEmail then
+                d.cloudEmail = msg.cloudEmail
+                changed = true
+            end
+            if changed then U.saveDevices() end
+        end
         NET.pushAuthState(sid, msg.needPlayers == true)
         if NET.hasApp(sid, "sms") then NET.flushSmsQueue(sid) end
         return
@@ -1854,6 +1867,27 @@ function NET.handleMessage(sid, msg)
         local d = S.devices[sid]
         if d and d.owner then
             CMD.sendFcChatNotify(d.owner, msg.from, msg.text, msg.isInvite == true, lang)
+        end
+        return
+    end
+
+    if t == "fc_invite_peer" then
+        local tu = string.lower(tostring(msg.targetUser or ""))
+        local te = string.lower(tostring(msg.targetEmail or ""))
+        local fromU = tostring(msg.fromUser or (S.devices[sid] and S.devices[sid].owner) or "?")
+        if tu == "" and te == "" then return end
+        local notifiedOwners = {}
+        for _, td in pairs(S.devices) do
+            if type(td) == "table" and td.status == "active" and td.owner then
+                local cu = string.lower(tostring(td.cloudUser or ""))
+                local ce = string.lower(tostring(td.cloudEmail or ""))
+                local ow = string.lower(tostring(td.owner or ""))
+                local hit = (tu ~= "" and (cu == tu or ow == tu)) or (te ~= "" and ce == te)
+                if hit and not notifiedOwners[ow] then
+                    notifiedOwners[ow] = true
+                    CMD.sendFcChatNotify(td.owner, fromU, "", true, U.normLang(td.lang))
+                end
+            end
         end
         return
     end
