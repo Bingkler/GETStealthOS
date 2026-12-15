@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.0（地下 Command Computer）
+-- Stealth OS 本地服务端 v10.1（地下 Command Computer）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.0.0",
+    VERSION = "10.1.0",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -28,7 +28,7 @@ local C = {
     DETAIL_INT = 0.1,
     HEAVY_MULT = 3,
     ACTION_HOLD = 2.0,
-    APP_KEYS = { "player", "world", "rules", "datapack", "setting" },
+    APP_KEYS = { "player", "world", "rules", "datapack", "waypoints", "setting" },
     GAMERULES = {
         "keepInventory", "sendCommandFeedback", "commandBlockOutput",
         "doDaylightCycle", "doWeatherCycle", "mobGriefing",
@@ -146,7 +146,9 @@ local L = {
         ok_diff_hard = "Difficulty -> Hard",
         ok_dp_en = "Enabled: %s",
         ok_dp_dis = "Disabled: %s",
-        err_dp = "Datapack op failed!"
+        err_dp = "Datapack op failed!",
+        ok_wp_tp = "Teleported to %s",
+        err_wp_offline = "You are offline!"
     },
     zh_cn = {
         err_name = "名称无效(仅字母数字下划线)",
@@ -196,7 +198,9 @@ local L = {
         ok_diff_hard = "难度已设为：困难",
         ok_dp_en = "已启用：%s",
         ok_dp_dis = "已停用：%s",
-        err_dp = "数据包操作失败！"
+        err_dp = "数据包操作失败！",
+        ok_wp_tp = "已传送至：%s",
+        err_wp_offline = "你当前未在线！"
     },
     zh_hk = {
         err_name = "名稱無效(僅英數底線)",
@@ -246,7 +250,9 @@ local L = {
         ok_diff_hard = "難度已設為：困難",
         ok_dp_en = "已啟用：%s",
         ok_dp_dis = "已停用：%s",
-        err_dp = "數據包操作失敗！"
+        err_dp = "數據包操作失敗！",
+        ok_wp_tp = "已傳送至：%s",
+        err_wp_offline = "你目前未在線！"
     }
 }
 
@@ -311,9 +317,9 @@ end
 
 function U.defaultApps(allOn)
     if allOn then
-        return { player = true, world = true, rules = true, datapack = true, setting = true }
+        return { player = true, world = true, rules = true, datapack = true, waypoints = true, setting = true }
     end
-    return { player = true, world = false, rules = false, datapack = false, setting = true }
+    return { player = true, world = false, rules = false, datapack = false, waypoints = false, setting = true }
 end
 
 function U.saveCfg()
@@ -347,7 +353,16 @@ function U.loadDevices()
         if f then
             local raw = f.readAll() f.close()
             local ok, tbl = pcall(textutils.unserialize, raw)
-            if ok and type(tbl) == "table" then S.devices = tbl end
+            if ok and type(tbl) == "table" then
+                S.devices = tbl
+                -- 兼容旧版存档升级：自动为主控管理员补齐新增的本地应用权限 (waypoints)
+                for _, d in pairs(S.devices) do
+                    if type(d) == "table" and d.isMaster then
+                        d.apps = d.apps or U.defaultApps(true)
+                        if d.apps.waypoints == nil then d.apps.waypoints = true end
+                    end
+                end
+            end
         end
     end
 end
@@ -1243,6 +1258,50 @@ function CMD.runDatapackToggle(packId, enable, lang)
     return false, U.tr(lang, "err_dp")
 end
 
+function CMD.fetchOwnerPos(ownerName, lang)
+    if not U.validPlayerName(ownerName) then return false, U.tr(lang, "err_invalid") end
+    local sel = string.format('@a[name="%s",limit=1]', ownerName)
+    local okPos, lPos, okDim, lDim
+    parallel.waitForAll(
+        function() okPos, lPos = CMD.exec("data get entity " .. sel .. " Pos") end,
+        function() okDim, lDim = CMD.exec("data get entity " .. sel .. " Dimension") end
+    )
+    if not okPos then
+        return false, U.tr(lang, "err_wp_offline")
+    end
+    local pos = P.pos(lPos)
+    if not pos then
+        return false, U.tr(lang, "err_cmd")
+    end
+    local rawDim = (okDim and lDim and lDim:match('"([^"]+)"%s*$')) or "minecraft:overworld"
+    local dimKey, dimName = P.dim(rawDim)
+    return true, {
+        x = pos[1], y = pos[2], z = pos[3],
+        dimId = rawDim, dimKey = dimKey, dimName = dimName
+    }
+end
+
+function CMD.runWaypointTp(ownerName, dimId, x, y, z, wpName, lang)
+    if not U.validPlayerName(ownerName) then return false, U.tr(lang, "err_invalid") end
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not x or not y or not z then return false, U.tr(lang, "err_invalid") end
+    if math.abs(x) > 30000000 or math.abs(z) > 30000000 or y < -2048 or y > 4096 then
+        return false, U.tr(lang, "err_invalid")
+    end
+    dimId = tostring(dimId or "minecraft:overworld")
+    if not dimId:match("^[%w_%-%.]+:[%w_%-%./]+$") then
+        return false, U.tr(lang, "err_invalid")
+    end
+    local sel = string.format('@a[name="%s",limit=1]', ownerName)
+    local cmd = string.format("execute in %s run tp %s %.2f %.2f %.2f", dimId, sel, x, y, z)
+    local ok = CMD.exec(cmd)
+    if ok then
+        local lbl = (type(wpName) == "string" and wpName ~= "") and wpName or string.format("%d,%d,%d", math.floor(x), math.floor(y), math.floor(z))
+        return true, U.tr(lang, "ok_wp_tp", lbl)
+    end
+    return false, U.tr(lang, "err_cmd")
+end
+
 -- ================= [网络与权限校验] =================
 
 function NET.send(devId, pkt)
@@ -1548,6 +1607,28 @@ function NET.handleMessage(sid, msg)
         pcall(commands.execAsync, "reload")
         return
     end
+
+    if t == "wp_get_pos" then
+        if not NET.hasApp(sid, "waypoints") then NET.send(sid, { type = "wp_pos", ok = false, msg = U.tr(lang, "err_disabled") }) return end
+        local ok, res = CMD.fetchOwnerPos(S.devices[sid].owner, lang)
+        if ok and type(res) == "table" then
+            NET.send(sid, {
+                type = "wp_pos", ok = true,
+                x = res.x, y = res.y, z = res.z,
+                dimId = res.dimId, dimKey = res.dimKey, dimName = res.dimName
+            })
+        else
+            NET.send(sid, { type = "wp_pos", ok = false, msg = tostring(res or U.tr(lang, "err_cmd")) })
+        end
+        return
+    end
+
+    if t == "wp_tp" then
+        if not NET.hasApp(sid, "waypoints") then NET.send(sid, { type = "wp_tp_res", ok = false, msg = U.tr(lang, "err_disabled") }) return end
+        local ok, resMsg = CMD.runWaypointTp(S.devices[sid].owner, msg.dimId, msg.x, msg.y, msg.z, msg.name, lang)
+        NET.send(sid, { type = "wp_tp_res", ok = ok, msg = resMsg })
+        return
+    end
 end
 
 -- ================= [主循环协程 + 云端复核] =================
@@ -1657,7 +1738,7 @@ local function pollLoop()
             if not okRun then S.lastErr = tostring(err) else S.lastErr = nil end
 
             term.setCursorPos(1, 1) term.setTextColor(colors.lime) term.clearLine()
-            term.write("STEALTH OS NODE v10 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
+            term.write("STEALTH OS NODE v10.1 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
             term.setCursorPos(1, 2) term.setTextColor(colors.cyan) term.clearLine()
             term.write("Node: " .. tostring(S.cfg.nodeId) .. " | Cloud: " .. tostring(S.cloudStatus))
             term.setCursorPos(1, 3) term.setTextColor(colors.white) term.clearLine()

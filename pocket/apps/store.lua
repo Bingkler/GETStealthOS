@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.6 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v10.7 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 查看所有内置/插件应用详情与介绍、打开应用、热重载或卸载插件
@@ -275,7 +275,9 @@ local function renderCloudDetail(ctx, item)
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
     if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
     b.setCursorPos(4, 3) b.setTextColor(colors.white)     b.write(ui.clip(verLine, w - 5))
-    b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(ui.clip(tostring(item.id) .. " | " .. author, w - 5))
+    local metaLine = tostring(item.id) .. " | " .. author
+    if item.localOnly then metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id) end
+    b.setCursorPos(4, 4) b.setTextColor(item.localOnly and colors.orange or colors.lightGray) b.write(ui.clip(metaLine, w - 5))
     b.setBackgroundColor(colors.black)
     b.setCursorPos(2, 6) b.setTextColor(colors.lightBlue) b.write(ctx.tr("st_desc_lbl"))
 
@@ -418,7 +420,7 @@ end
 
 return {
     id = "store",
-    version = "10.6.0",
+    version = "10.7.0",
     order = 60,
     system = true,
     author = "StealthOS",

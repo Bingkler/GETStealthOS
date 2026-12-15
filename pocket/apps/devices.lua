@@ -3,6 +3,8 @@
 -- 仅 Master (Bingkler) 可见与使用
 -- ==========================================
 
+local PERM_APPS = { "player", "world", "rules", "datapack", "waypoints", "setting" }
+
 local st = {
     view = "list",
     page = 1,
@@ -16,7 +18,7 @@ local st = {
 
 return {
     id = "devices",
-    version = "10.2.0",
+    version = "10.7.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_devices") end,
     localOnly = true,
@@ -56,7 +58,7 @@ return {
                 b.setCursorPos(2, 4) b.setTextColor(colors.lightBlue) b.write(ctx.tr("dev_apps"))
 
                 local apps = st.draftApps or dev.apps
-                for idx, aid in ipairs(ctx.CORE_APPS) do
+                for idx, aid in ipairs(PERM_APPS) do
                     local y = 4 + idx
                     local on = (apps[aid] == true)
                     local lbl = on and (" " .. ctx.tr("on") .. " ") or (" " .. ctx.tr("off") .. " ")
@@ -68,17 +70,17 @@ return {
                     ui.addHit(1, w, y, y, "dev_app_tog", aid)
                 end
 
-                ui.btn(2, 11, ui.center(ctx.tr("dev_save"), w - 2), colors.lime, colors.black, "dev_save", dev.id)
+                ui.btn(2, 12, ui.center(ctx.tr("dev_save"), w - 2), colors.lime, colors.black, "dev_save", dev.id)
                 if dev.id ~= os.getComputerID() then
                     local cf = (st.confirmId == dev.id)
                     local lbl = (dev.status == "rejected") and ctx.tr(cf and "dev_cfm_del" or "dev_del") or ctx.tr(cf and "dev_cfm_rej" or "dev_rej")
-                    ui.btn(2, 13, ui.center(lbl, w - 2), cf and colors.yellow or colors.red,
+                    ui.btn(2, 14, ui.center(lbl, w - 2), cf and colors.yellow or colors.red,
                         cf and colors.black or colors.white, (dev.status == "rejected") and "dev_del" or "dev_rej", dev.id)
                 end
 
                 local fb = {}
                 ui.pushWrapped(fb, "", st.status.msg ~= "" and st.status.msg or ctx.tr("dev_hint"), st.status.ok and colors.lime or colors.red, w - 2)
-                for i = 1, math.min(2, #fb) do b.setCursorPos(2, 15 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, w - 2)) end
+                for i = 1, math.min(2, #fb) do b.setCursorPos(2, 16 + i) b.setTextColor(fb[i].color) b.write(ui.clip(fb[i].text, w - 2)) end
             end
             ui.footerBar(colors.gray)
             ui.btn(1, h, " " .. ctx.tr("back") .. " ", colors.red, colors.white, "dev_back", nil)
@@ -121,7 +123,7 @@ return {
         if k == "dev_open" then
             st.selId, st.view, st.confirmId, st.draftApps = v, "detail", nil, {}
             for _, d in ipairs(st.list) do
-                if d.id == v then for _, aid in ipairs(ctx.CORE_APPS) do st.draftApps[aid] = (d.apps[aid] == true) end break end
+                if d.id == v then for _, aid in ipairs(PERM_APPS) do st.draftApps[aid] = (d.apps[aid] == true) end break end
             end
             st.status = { ok = true, msg = "" }
             return true
