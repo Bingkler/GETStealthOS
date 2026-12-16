@@ -1087,7 +1087,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.2.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.2.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1295,7 +1295,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.2.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.2.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1951,7 +1951,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.2 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.2.1 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
@@ -2105,8 +2105,10 @@ function K.boot()
                 render()
             end
         elseif ev == "monitor_resize" and UI.monSide and p1 == UI.monSide then
-            UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
-            render()
+            if not UI.shouldIgnoreResize() then
+                UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref, true)
+                render()
+            end
         elseif ev == "mouse_up" then
             if p1 == 1 and UI.pressed then
                 local pr = UI.pressed
