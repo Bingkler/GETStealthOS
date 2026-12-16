@@ -1,0 +1,606 @@
+-- ==========================================
+-- Stealth OS v11.1.0 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- 升级亮点：
+--   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
+--   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
+--      内置与所有第三方应用无需修改代码即可自动获得触感按压反馈
+--   3. UTF-8 uchars 160 条高频缓存池，显著降低每帧 Lua 渲染 CPU 开销
+--   4. 顶栏升级三级信号品质指示灯 + 静音状态标识
+-- ==========================================
+
+local DEV = require("sys.device")
+
+local UI = {
+    w = 26,
+    h = 20,
+    buf = nil,
+    parent = nil,
+    mon = nil,
+    monSide = nil,
+    displayPref = "auto",
+    isTablet = (DEV.type == "tablet"),
+    hitboxes = {},
+    ucharMode = "byte_nil",
+    theme = "midnight",
+    THEMES = { "midnight", "aurora", "cyber", "classic" },
+    pressed = nil,      -- { x1, x2, y1, y2, kind, val, active, customPainted, at }
+    frameCount = 0
+}
+
+local PALETTES = {
+    midnight = {
+        [colors.black]     = 0x0A0E17, -- 深邃午夜黑底
+        [colors.gray]      = 0x172033, -- 磨砂暗蓝灰卡片
+        [colors.brown]     = 0x283550, -- 抬升卡片 / 柔和边框
+        [colors.lightGray] = 0x8B9BB8, -- 柔和冷灰次级字
+        [colors.white]     = 0xF1F5F9, -- 柔白主文字
+        [colors.blue]      = 0x2563EB, -- 现代皇家蓝
+        [colors.lightBlue] = 0x38BDF8, -- 晴空高光蓝
+        [colors.cyan]      = 0x06B6D4, -- 电光青
+        [colors.lime]      = 0x22C55E, -- 翡翠绿
+        [colors.green]     = 0x15803D, -- 松林绿
+        [colors.yellow]    = 0xFACC15, -- 琥珀暖金
+        [colors.orange]    = 0xF97316, -- 落日活力橙
+        [colors.red]       = 0xEF4444, -- 珊瑚警示红
+        [colors.magenta]   = 0xEC4899, -- 玫瑰洋红
+        [colors.purple]    = 0x8B5CF6, -- 极光紫
+        [colors.pink]      = 0xF472B6  -- 樱花粉
+    },
+    aurora = {
+        [colors.black]     = 0x071217, -- 极光深海黑底
+        [colors.gray]      = 0x10242D, -- 极光松石暗灰卡片
+        [colors.brown]     = 0x1C3B48, -- 抬升冰青卡片 / 按压底
+        [colors.lightGray] = 0x88B4C2, -- 柔和冰灰次级字
+        [colors.white]     = 0xF0FDFA, -- 极光雪白
+        [colors.blue]      = 0x0284C7, -- 深海极光蓝
+        [colors.lightBlue] = 0x38BDF8, -- 冰川亮蓝
+        [colors.cyan]      = 0x14F1D9, -- 极光薄荷青
+        [colors.lime]      = 0x34D399, -- 极光翡翠绿
+        [colors.green]     = 0x0F766E, -- 暗松青绿
+        [colors.yellow]    = 0xFDE047, -- 晨光亮金
+        [colors.orange]    = 0xFB923C, -- 暖珊瑚橙
+        [colors.red]       = 0xF43F5E, -- 极光玫红
+        [colors.magenta]   = 0xE879F9, -- 极光紫粉
+        [colors.purple]    = 0x818CF8, -- 极光星靛紫
+        [colors.pink]      = 0xF9A8D4  -- 柔粉
+    },
+    cyber = {
+        [colors.black]     = 0x0D061A, -- 赛博暗夜紫黑底
+        [colors.gray]      = 0x1E1138, -- 赛博深紫卡片
+        [colors.brown]     = 0x341E5E, -- 赛博高亮紫边框
+        [colors.lightGray] = 0xA78BFA, -- 薰衣草紫灰
+        [colors.white]     = 0xFDF4FF, -- 霓虹柔白
+        [colors.blue]      = 0x6366F1, -- 电光靛蓝
+        [colors.lightBlue] = 0x00F0FF, -- 激光赛博青
+        [colors.cyan]      = 0x00E5FF, -- 霓虹青
+        [colors.lime]      = 0x39FF14, -- 荧光赛博绿
+        [colors.green]     = 0x10B981, -- 翡翠绿
+        [colors.yellow]    = 0xFFE600, -- 高能霓虹黄
+        [colors.orange]    = 0xFF6B00, -- 赛博烈橙
+        [colors.red]       = 0xFF2A6D, -- 赛博霓虹桃红
+        [colors.magenta]   = 0xFF2E97, -- 荧光洋红
+        [colors.purple]    = 0xC026D3, -- 电子亮紫
+        [colors.pink]      = 0xFF77E9  -- 霓虹粉
+    }
+}
+
+-- UTF-8 高频分词环形缓存池（避免每帧反复拆解相同 UI 标签字符串）
+local ucCache = {}
+local ucOrder = {}
+local UC_CACHE_MAX = 160
+
+local function setPalRgb(col, r, g, b)
+    if UI.buf and UI.buf.setPaletteColor then
+        pcall(UI.buf.setPaletteColor, col, r, g, b)
+    end
+    if UI.parent and UI.parent.setPaletteColor then
+        pcall(UI.parent.setPaletteColor, col, r, g, b)
+    end
+    if term.setPaletteColor then
+        pcall(term.setPaletteColor, col, r, g, b)
+    end
+end
+
+local function findColorMonitor()
+    if DEV.type ~= "tablet" then return nil, nil end
+    local best, bestSide, bestArea = nil, nil, 0
+    for _, side in ipairs(peripheral.getNames()) do
+        local isMon = (peripheral.hasType and peripheral.hasType(side, "monitor")) or (peripheral.getType(side) == "monitor")
+        if isMon then
+            local m = peripheral.wrap(side)
+            if m and type(m.isColor) == "function" and m.isColor() then
+                local ok, mw, mh = pcall(m.getSize)
+                local area = (ok and mw and mh) and (mw * mh) or 1
+                if area >= bestArea then
+                    best, bestSide, bestArea = m, side, area
+                end
+            end
+        end
+    end
+    return best, bestSide
+end
+
+local function drawHostMirrorNotice()
+    if not UI.monSide then return end
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.cyan)
+    term.clear()
+    term.setCursorPos(2, 2)
+    term.write("STEALTH OS TABLET v11.1.0")
+    term.setCursorPos(2, 4)
+    term.setTextColor(colors.lime)
+    term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
+    term.setCursorPos(2, 6)
+    term.setTextColor(colors.white)
+    term.write("Tap the monitor to interact.")
+    term.setCursorPos(2, 7)
+    term.setTextColor(colors.yellow)
+    term.write("Type here for keyboard input!")
+    term.setCursorPos(2, 9)
+    term.setTextColor(colors.lightGray)
+    term.write("Press [F2] to toggle Built-in / Monitor.")
+end
+
+function UI.setupDisplay(pref)
+    if pref == "auto" or pref == "builtin" then UI.displayPref = pref end
+    local mon, side = nil, nil
+    if DEV.type == "tablet" and UI.displayPref ~= "builtin" then
+        mon, side = findColorMonitor()
+    end
+    if mon then
+        pcall(mon.setTextScale, 1.0)
+        local mw, mh = mon.getSize()
+        if mw < 46 or mh < 19 then
+            pcall(mon.setTextScale, 0.5)
+            mw, mh = mon.getSize()
+        end
+        UI.mon = mon
+        UI.monSide = side
+        UI.parent = mon
+        UI.w, UI.h = mw, mh
+    else
+        UI.mon = nil
+        UI.monSide = nil
+        UI.parent = term.current()
+        UI.w, UI.h = UI.parent.getSize()
+    end
+    UI.applyTheme(UI.theme)
+    UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
+    UI.applyTheme(UI.theme)
+    if UI.monSide then drawHostMirrorNotice() end
+end
+
+function UI.isValidTheme(themeId)
+    return themeId == "midnight" or themeId == "aurora" or themeId == "cyber" or themeId == "classic"
+end
+
+function UI.applyTheme(themeId)
+    if not UI.isValidTheme(themeId) then themeId = "midnight" end
+    UI.theme = themeId
+    if not (term.isColor and term.isColor()) then return end
+
+    local pal = PALETTES[themeId]
+    if pal then
+        for col, hex in pairs(pal) do
+            local r = (math.floor(hex / 65536) % 256) / 255
+            local g = (math.floor(hex / 256) % 256) / 255
+            local b = (hex % 256) / 255
+            setPalRgb(col, r, g, b)
+        end
+    elseif term.nativePaletteColor then
+        for i = 0, 15 do
+            local col = 2 ^ i
+            local r, g, b = term.nativePaletteColor(col)
+            if r then setPalRgb(col, r, g, b) end
+        end
+    end
+end
+
+function UI.nextTheme(cur)
+    for i, t in ipairs(UI.THEMES) do
+        if t == cur then return UI.THEMES[(i % #UI.THEMES) + 1] end
+    end
+    return "midnight"
+end
+
+function UI.detectCharMode()
+    local probe = "你好"
+    if probe:sub(1, 1) == "你" and probe:sub(2, 2) == "好" then
+        UI.ucharMode = "char_sub"
+        return
+    end
+    if probe:byte(4) ~= nil and probe:sub(1, 3) == "你" and probe:sub(4, 6) == "好" then
+        UI.ucharMode = "byte_nil"
+        return
+    end
+    local gm = {}
+    for c in probe:gmatch("[%z\1-\127\194-\244][\128-\191]*") do table.insert(gm, c) end
+    if #gm == 2 and table.concat(gm) == probe then
+        UI.ucharMode = "gmatch"
+        return
+    end
+    if utf8 and utf8.codes then
+        local ok, t = pcall(function()
+            local r = {}
+            for _, cp in utf8.codes(probe) do table.insert(r, utf8.char(cp)) end
+            return r
+        end)
+        if ok and #t == 2 and table.concat(t) == probe then
+            UI.ucharMode = "utf8"
+            return
+        end
+    end
+    UI.ucharMode = "byte_nil"
+end
+
+function UI.init(displayPref)
+    UI.detectCharMode()
+    UI.setupDisplay(displayPref or "auto")
+end
+
+function UI.uchars(str)
+    str = tostring(str or "")
+    local cached = ucCache[str]
+    if cached then
+        -- 返回浅拷贝，避免外部 table.remove 污染缓存
+        local cp = {}
+        for i = 1, #cached do cp[i] = cached[i] end
+        return cp
+    end
+    local res = {}
+    local m = UI.ucharMode
+    if m == "char_sub" then
+        for i = 1, #str do res[i] = str:sub(i, i) end
+    elseif m == "gmatch" then
+        for c in str:gmatch("[%z\1-\127\194-\244][\128-\191]*") do table.insert(res, c) end
+    elseif m == "utf8" then
+        local ok = pcall(function()
+            for _, cp in utf8.codes(str) do table.insert(res, utf8.char(cp)) end
+        end)
+        if not ok then
+            for i = 1, #str do res[i] = str:sub(i, i) end
+        end
+    else
+        local i = 1
+        while true do
+            local b = str:byte(i)
+            if not b then break end
+            local n = (b >= 240 and 4) or (b >= 224 and 3) or (b >= 192 and 2) or 1
+            table.insert(res, str:sub(i, i + n - 1))
+            i = i + n
+        end
+    end
+    if #str <= 96 then
+        local saved = {}
+        for i = 1, #res do saved[i] = res[i] end
+        ucCache[str] = saved
+        table.insert(ucOrder, str)
+        if #ucOrder > UC_CACHE_MAX then
+            local old = table.remove(ucOrder, 1)
+            ucCache[old] = nil
+        end
+    end
+    return res
+end
+
+function UI.ulen(str)
+    str = tostring(str or "")
+    local cached = ucCache[str]
+    if cached then return #cached end
+    return #UI.uchars(str)
+end
+
+function UI.clip(str, maxLen)
+    str = tostring(str or "")
+    if maxLen <= 0 then return "" end
+    local chs = UI.uchars(str)
+    if #chs <= maxLen then return str end
+    if maxLen <= 2 then return table.concat(chs, "", 1, maxLen) end
+    return table.concat(chs, "", 1, maxLen - 2) .. ".."
+end
+
+function UI.center(str, width)
+    local s = UI.clip(str, width)
+    local n = UI.ulen(s)
+    local l = math.max(0, math.floor((width - n) / 2))
+    local r = math.max(0, width - n - l)
+    return string.rep(" ", l) .. s .. string.rep(" ", r)
+end
+
+function UI.pushWrapped(lines, prefix, text, col, maxW)
+    local full = prefix .. tostring(text or "")
+    local chs = UI.uchars(full)
+    if #chs <= maxW then
+        table.insert(lines, { text = full, color = col })
+        return
+    end
+    table.insert(lines, { text = table.concat(chs, "", 1, maxW), color = col })
+    local idx = maxW + 1
+    local step = math.max(5, maxW - 1)
+    while idx <= #chs do
+        local stop = math.min(#chs, idx + step - 1)
+        table.insert(lines, { text = " " .. table.concat(chs, "", idx, stop), color = col })
+        idx = stop + 1
+    end
+end
+
+-- ================= [全系统按压态管理] =================
+
+function UI.setPressed(hb, active)
+    if not hb then UI.pressed = nil return end
+    UI.pressed = {
+        x1 = hb.x1, x2 = hb.x2, y1 = hb.y1, y2 = hb.y2,
+        kind = hb.kind, val = hb.val,
+        hb = hb,
+        active = (active ~= false),
+        customPainted = false,
+        at = os.epoch("utc") / 1000
+    }
+end
+
+function UI.clearPressed()
+    UI.pressed = nil
+end
+
+function UI.pointInHit(hb, x, y)
+    if not hb then return false end
+    return y >= hb.y1 and y <= hb.y2 and x >= hb.x1 and x <= hb.x2
+end
+
+function UI.isPressedRect(x1, x2, y1, y2, kind)
+    local p = UI.pressed
+    if not p or not p.active then return false end
+    return p.kind == kind and p.x1 == x1 and p.x2 == x2 and p.y1 == y1 and p.y2 == y2
+end
+
+function UI.beginFrame()
+    local par = UI.parent or term.current()
+    UI.w, UI.h = par.getSize()
+    UI.buf.reposition(1, 1, UI.w, UI.h)
+    UI.hitboxes = {}
+    if UI.pressed then UI.pressed.customPainted = false end
+    UI.buf.setVisible(false)
+    UI.buf.setBackgroundColor(colors.black)
+    UI.buf.clear()
+    UI.frameCount = UI.frameCount + 1
+    return UI.buf, UI.w, UI.h
+end
+
+-- 通用卡片/列表行按压反馈叠加层（让所有第三方应用的自定义 addHit 区域也自动获得触感按压高亮）
+local function applyGenericPressOverlay()
+    local p = UI.pressed
+    if not p or not p.active or p.customPainted then return end
+    local b = UI.buf
+    if type(b.getLine) ~= "function" or type(b.blit) ~= "function" then return end
+
+    local x1 = math.max(1, math.min(UI.w, p.x1))
+    local x2 = math.max(x1, math.min(UI.w, p.x2))
+    local y1 = math.max(1, math.min(UI.h, p.y1))
+    local y2 = math.max(y1, math.min(UI.h, p.y2))
+
+    pcall(function()
+        for y = y1, y2 do
+            local txt, fg, bg = b.getLine(y)
+            if type(txt) == "string" and type(fg) == "string" and type(bg) == "string" then
+                local chs = UI.uchars(txt)
+                if #chs >= x2 and #fg >= x2 and #bg >= x2 then
+                    local segTxt = table.concat(chs, "", x1, x2)
+                    local segFg = fg:sub(x1, x2)
+                    local segBg = bg:sub(x1, x2)
+                    -- 将暗灰('7')/纯黑('f')背景抬升为柔和亮蓝灰('c' = brown)，左侧竖条点亮为琥珀金('4' = yellow)
+                    local newBg = segBg:gsub("[7f]", "c")
+                    if x2 > x1 then
+                        newBg = "4" .. newBg:sub(2)
+                    else
+                        newBg = "4"
+                    end
+                    local newFg = segFg
+                    if segFg:sub(1, 1) == "4" then newFg = "f" .. segFg:sub(2) end
+                    b.setCursorPos(x1, y)
+                    b.blit(segTxt, newFg, newBg)
+                end
+            end
+        end
+    end)
+end
+
+function UI.endFrame()
+    applyGenericPressOverlay()
+    UI.buf.setVisible(true)
+end
+
+function UI.addHit(x1, x2, y1, y2, kind, val)
+    table.insert(UI.hitboxes, { x1 = x1, x2 = x2, y1 = y1, y2 = y2, kind = kind, val = val })
+end
+
+function UI.hitTest(x, y)
+    -- 逆序匹配：后绘制的上层浮层/角标按钮优先命中
+    for i = #UI.hitboxes, 1, -1 do
+        local hb = UI.hitboxes[i]
+        if y >= hb.y1 and y <= hb.y2 and x >= hb.x1 and x <= hb.x2 then
+            return hb
+        end
+    end
+    return nil
+end
+
+function UI.btn(x, y, lbl, bg, fg, kind, val)
+    local b = UI.buf
+    local x2 = x + UI.ulen(lbl) - 1
+    local pressed = UI.isPressedRect(x, x2, y, y, kind)
+    local drawBg, drawFg = bg, fg
+    if pressed then
+        UI.pressed.customPainted = true
+        if bg == colors.white then
+            drawBg, drawFg = colors.yellow, colors.black
+        elseif bg == colors.yellow then
+            drawBg, drawFg = colors.white, colors.black
+        else
+            drawBg, drawFg = colors.white, colors.black
+        end
+    end
+    b.setCursorPos(x, y)
+    b.setBackgroundColor(drawBg)
+    b.setTextColor(drawFg)
+    b.write(lbl)
+    b.setBackgroundColor(colors.black)
+    UI.addHit(x, x2, y, y, kind, val)
+end
+
+function UI.card(x, y, w, h, accentCol, bgCol)
+    local b = UI.buf
+    bgCol = bgCol or colors.gray
+    for r = 0, h - 1 do
+        b.setCursorPos(x, y + r)
+        if accentCol then
+            b.setBackgroundColor(accentCol) b.write(" ")
+            b.setBackgroundColor(bgCol)     b.write(string.rep(" ", math.max(0, w - 1)))
+        else
+            b.setBackgroundColor(bgCol)     b.write(string.rep(" ", math.max(0, w)))
+        end
+    end
+    b.setBackgroundColor(colors.black)
+end
+
+function UI.bar(x, y, width, ratio, col)
+    if width <= 0 then return end
+    local b = UI.buf
+    ratio = math.max(0, math.min(1, ratio or 0))
+    local f = math.floor(width * ratio + 0.5)
+    b.setCursorPos(x, y)
+    b.setBackgroundColor(col) b.write(string.rep(" ", f))
+    b.setBackgroundColor(colors.brown) b.write(string.rep(" ", width - f))
+    b.setBackgroundColor(colors.black)
+end
+
+function UI.header(ctx, title, bg, fg, showLock)
+    local sigOk, _, sigLv = ctx.net.sigInfo()
+    local b, w = UI.buf, UI.w
+    b.setCursorPos(1, 1) b.setBackgroundColor(bg) b.setTextColor(fg) b.write(string.rep(" ", w))
+
+    local lockLbl = " " .. ctx.tr("lock") .. " "
+    local lw = UI.ulen(lockLbl)
+    local canLock = showLock and (ctx.cfg.pin ~= nil) and (ctx.cfg.cloudActivated == true)
+    local muted = (ctx.cfg and ctx.cfg.sfxMode == "off")
+    local res = (canLock and (lw + 3) or 3) + (muted and 2 or 0)
+
+    b.setCursorPos(1, 1) b.write(UI.clip(title, w - res))
+
+    local sx = canLock and (w - lw - 1) or (w - 1)
+    if muted and sx > 4 then
+        b.setCursorPos(sx - 2, 1)
+        b.setTextColor((bg == colors.gray or bg == colors.black) and colors.lightGray or fg)
+        b.write("×")
+    end
+
+    b.setCursorPos(sx, 1)
+    if ctx.auth.status == "active" then
+        local dotCol, dotCh
+        if not sigOk or sigLv == 0 then
+            dotCol = (bg == colors.red) and colors.yellow or colors.red
+            dotCh = "!"
+        elseif sigLv == 1 then
+            dotCol = colors.orange
+            dotCh = "●"
+        elseif sigLv == 2 then
+            dotCol = colors.yellow
+            dotCh = "●"
+        else
+            dotCol = (bg == colors.lime or bg == colors.green) and colors.white or colors.lime
+            dotCh = "●"
+        end
+        b.setTextColor(dotCol)
+        b.write(dotCh)
+    else
+        local dotCol = (bg == colors.cyan or bg == colors.lightBlue) and colors.blue or colors.cyan
+        b.setTextColor(dotCol)
+        b.write("◆")
+    end
+
+    if canLock then
+        local lb = (bg == colors.red) and colors.black or colors.red
+        local lf = (bg == colors.red) and colors.red or colors.white
+        UI.btn(w - lw + 1, 1, lockLbl, lb, lf, "sys_lock_now", nil)
+    end
+    b.setBackgroundColor(colors.black)
+end
+
+function UI.footerBar(bg)
+    local b = UI.buf
+    b.setCursorPos(1, UI.h)
+    b.setBackgroundColor(bg or colors.gray)
+    b.write(string.rep(" ", UI.w))
+    b.setBackgroundColor(colors.black)
+end
+
+-- 现代化分体色条暗色卡片（Split-Accent Card + 触感按压凹陷高光）
+function UI.smallTile(x, y, tw, bg, icFg, ttFg, sbFg, icon, title, sub, badgeTxt, badgeCol, kind, val)
+    local b = UI.buf
+    local x2, y2 = x + tw - 1, y + 2
+    local isSortSel = (kind == "sys_sort_pick" and bg == colors.yellow and sbFg == colors.red)
+    local isDisabled = (bg == colors.gray)
+    local pressed = UI.isPressedRect(x, x2, y, y2, kind)
+    if pressed then UI.pressed.customPainted = true end
+
+    if isSortSel then
+        local sBg = pressed and colors.white or colors.yellow
+        for r = 0, 2 do
+            b.setCursorPos(x, y + r) b.setBackgroundColor(sBg) b.write(string.rep(" ", tw))
+        end
+        b.setBackgroundColor(sBg)
+        b.setCursorPos(x, y)     b.setTextColor(colors.black) b.write(UI.center(icon, tw))
+        b.setCursorPos(x, y + 1) b.setTextColor(colors.black) b.write(UI.center(title, tw))
+        b.setCursorPos(x, y + 2) b.setTextColor(colors.red)   b.write(UI.center(badgeTxt or sub, tw))
+    elseif pressed then
+        -- 按压态：顶部图标条亮白高光 + 左侧金黄高亮条 + 卡片主体抬升至 brown + 标题亮金
+        b.setCursorPos(x, y)
+        b.setBackgroundColor(colors.white)
+        b.setTextColor(isDisabled and colors.gray or colors.black)
+        b.write(UI.center(icon, tw))
+
+        b.setCursorPos(x, y + 1)
+        b.setBackgroundColor(colors.yellow) b.write(" ")
+        b.setBackgroundColor(colors.brown)  b.setTextColor(colors.yellow)
+        b.write(UI.center(title, tw - 1))
+
+        b.setCursorPos(x, y + 2)
+        b.setBackgroundColor(colors.yellow) b.write(" ")
+        b.setBackgroundColor(colors.brown)  b.setTextColor(colors.white)
+        b.write(UI.center(badgeTxt or sub, tw - 1))
+    else
+        local topBg = isDisabled and colors.brown or bg
+        local barCol = isDisabled and colors.brown or bg
+        local cardBg = colors.gray
+        local topIconFg = isDisabled and colors.lightGray or icFg
+        local mainTitleFg = isDisabled and colors.lightGray or colors.white
+        local subTextFg = colors.lightGray
+
+        b.setCursorPos(x, y)
+        b.setBackgroundColor(topBg)
+        b.setTextColor(topIconFg)
+        b.write(UI.center(icon, tw))
+
+        b.setCursorPos(x, y + 1)
+        b.setBackgroundColor(barCol) b.write(" ")
+        b.setBackgroundColor(cardBg) b.setTextColor(mainTitleFg)
+        b.write(UI.center(title, tw - 1))
+
+        b.setCursorPos(x, y + 2)
+        b.setBackgroundColor(barCol) b.write(" ")
+        b.setBackgroundColor(cardBg)
+        if badgeTxt then
+            local bCol = badgeCol or colors.yellow
+            if bCol == colors.black then bCol = colors.orange end
+            b.setTextColor(bCol)
+            b.write(UI.center(badgeTxt, tw - 1))
+        else
+            b.setTextColor(subTextFg)
+            b.write(UI.center(sub, tw - 1))
+        end
+    end
+
+    b.setBackgroundColor(colors.black)
+    UI.addHit(x, x2, y, y2, kind, val)
+end
+
+return UI

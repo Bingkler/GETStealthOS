@@ -1,0 +1,78 @@
+{
+  "version": "11.1.0",
+  "target": "tablet",
+  "files": [
+    {
+      "path": "apps/datapack.lua",
+      "url": "/files/tablet/apps/datapack.lua"
+    },
+    {
+      "path": "apps/devices.lua",
+      "url": "/files/tablet/apps/devices.lua"
+    },
+    {
+      "path": "apps/player.lua",
+      "url": "/files/tablet/apps/player.lua"
+    },
+    {
+      "path": "apps/rules.lua",
+      "url": "/files/tablet/apps/rules.lua"
+    },
+    {
+      "path": "apps/setting.lua",
+      "url": "/files/tablet/apps/setting.lua"
+    },
+    {
+      "path": "apps/sms.lua",
+      "url": "/files/tablet/apps/sms.lua"
+    },
+    {
+      "path": "apps/store.lua",
+      "url": "/files/tablet/apps/store.lua"
+    },
+    {
+      "path": "apps/world.lua",
+      "url": "/files/tablet/apps/world.lua"
+    },
+    {
+      "path": "startup.lua",
+      "url": "/files/tablet/startup.lua"
+    },
+    {
+      "path": "sys/app_manager.lua",
+      "url": "/files/tablet/sys/app_manager.lua"
+    },
+    {
+      "path": "sys/device.lua",
+      "url": "/files/tablet/sys/device.lua"
+    },
+    {
+      "path": "sys/kernel.lua",
+      "url": "/files/tablet/sys/kernel.lua"
+    },
+    {
+      "path": "sys/lang.lua",
+      "url": "/files/tablet/sys/lang.lua"
+    },
+    {
+      "path": "sys/nbt.lua",
+      "url": "/files/tablet/sys/nbt.lua"
+    },
+    {
+      "path": "sys/net.lua",
+      "url": "/files/tablet/sys/net.lua"
+    },
+    {
+      "path": "sys/sfx.lua",
+      "url": "/files/tablet/sys/sfx.lua"
+    },
+    {
+      "path": "sys/ui.lua",
+      "url": "/files/tablet/sys/ui.lua"
+    },
+    {
+      "path": "sys/updater.lua",
+      "url": "/files/tablet/sys/updater.lua"
+    }
+  ]
+}

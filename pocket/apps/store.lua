@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 官方应用商店 v10.12 (/apps/store.lua)
+-- Stealth OS App: 官方应用商店 v11.1 (/apps/store.lua)
 -- 仅访问 Stealth OS 官方源 (api.stealthos.tech / get.stealthos.tech)
 -- 功能：
 --   1. [已装] 与 [云端] 均配备顶部实时搜索框，支持 English / 简体中文 / 繁體中文 全量三语搜索
@@ -37,20 +37,28 @@ local st = {
     status = { ok = true, msg = "" }
 }
 
-local function itemMinOs(item)
-    if type(item) ~= "table" then return nil end
-    local mv = item.min_os or item.minOs
-    if type(mv) == "string" and mv ~= "" then return mv end
+local function formatCompatSummary(ctx, comp, fallbackMin)
+    if type(comp) == "table" then
+        local parts = {}
+        if type(comp.pocket) == "string" and comp.pocket ~= "" then
+            table.insert(parts, ctx.tr("dev_pocket") .. "v" .. comp.pocket .. "+")
+        end
+        if type(comp.tablet) == "string" and comp.tablet ~= "" then
+            table.insert(parts, ctx.tr("dev_tablet") .. "v" .. comp.tablet .. "+")
+        end
+        if #parts > 0 then return table.concat(parts, "/") end
+    end
+    if type(fallbackMin) == "string" and fallbackMin ~= "" then
+        return "OS v" .. fallbackMin .. "+"
+    end
     return nil
 end
 
-local function isOsCompatible(ctx, item)
-    local mv = itemMinOs(item)
-    if not mv then return true, nil end
-    if ctx.updater and type(ctx.updater.meetsMinOs) == "function" then
-        return ctx.updater.meetsMinOs(mv), mv
+local function checkCompat(ctx, item)
+    if ctx.updater and type(ctx.updater.checkAppCompat) == "function" then
+        return ctx.updater.checkAppCompat(item)
     end
-    return true, mv
+    return true, "ok", nil, nil
 end
 
 local function isOfficialUrl(url)
@@ -226,9 +234,14 @@ end
 
 local function installCloudItem(ctx, item)
     if not item or type(item.id) ~= "string" then return end
-    local okOs, reqOs = isOsCompatible(ctx, item)
-    if not okOs then
-        st.status = { ok = false, msg = ctx.tr("st_os_low_err", tostring(reqOs)) }
+    local okComp, reason, reqOs = checkCompat(ctx, item)
+    if not okComp then
+        if ctx.playSfx then ctx.playSfx("error") end
+        if reason == "device" then
+            st.status = { ok = false, msg = ctx.tr("st_dev_na_err") }
+        else
+            st.status = { ok = false, msg = ctx.tr("st_os_low_err", tostring(reqOs)) }
+        end
         return
     end
     local url = tostring(item.url or "")
@@ -441,17 +454,16 @@ local function renderCloudDetail(ctx, item)
     local verLine = ctx.tr("st_cld_ver") .. tostring(item.version or "1.0")
     if installed then verLine = verLine .. " / " .. tostring(installed.version or "?") end
     b.setCursorPos(4, 3) b.setTextColor(colors.white) b.write(ui.clip(verLine, w - 5))
-    local okOs, reqOs = isOsCompatible(ctx, item)
-    local metaLine = "[" .. cTag .. "] " .. tostring(item.id) .. " | " .. author
+    local okComp, reason, reqOs, compTbl = checkCompat(ctx, item)
+    local compSum = formatCompatSummary(ctx, compTbl, reqOs)
+    local metaLine = compSum and ctx.tr("st_compat_lbl", compSum) or ("[" .. cTag .. "] " .. tostring(item.id))
     local metaCol = (item.category == "game") and cTagCol or colors.lightGray
-    if not okOs then
-        metaLine = ctx.tr("st_min_os", tostring(reqOs)) .. "!"
+    if not okComp then
         metaCol = colors.red
+        if reason == "version" then metaLine = ctx.tr("st_min_os", tostring(reqOs)) .. "!" end
     elseif item.localOnly then
-        metaLine = ctx.tr("st_need_local") .. " " .. tostring(item.id)
+        metaLine = ctx.tr("st_need_local") .. " " .. (compSum or tostring(item.id))
         metaCol = colors.orange
-    elseif reqOs and reqOs ~= "10.0.0" then
-        metaLine = "[" .. cTag .. "] " .. ctx.tr("st_min_os", tostring(reqOs))
     end
     b.setCursorPos(4, 4) b.setTextColor(metaCol) b.write(ui.clip(metaLine, w - 5))
     b.setBackgroundColor(colors.black)
@@ -461,7 +473,9 @@ local function renderCloudDetail(ctx, item)
     local maxScroll = renderDescLines(ctx, desc, 7, h - 5)
 
     local actY = h - 3
-    if not okOs then
+    if not okComp and reason == "device" then
+        ui.btn(2, actY, ui.center(ctx.tr("st_dev_na_btn"), w - 2), colors.red, colors.white, "st_dev_blocked", nil)
+    elseif not okComp then
         ui.btn(2, actY, ui.center(ctx.tr("st_os_low_btn", tostring(reqOs)), w - 2), colors.red, colors.white, "st_go_os_upd", reqOs)
     elseif not installed then
         ui.btn(2, actY, ui.center(ctx.tr("st_install"), w - 2), colors.lime, colors.black, "st_dl_app", item)
@@ -581,9 +595,11 @@ local function renderCloudList(ctx)
         for i = s, e do
             local item, y = filtered[i], top + (i - s)
             local installed = ctx.apps.get(item.id)
-            local okOs = isOsCompatible(ctx, item)
+            local okComp, reason = checkCompat(ctx, item)
             local actLbl, actBg, actFg
-            if not okOs then
+            if not okComp and reason == "device" then
+                actLbl, actBg, actFg = " " .. ctx.tr("st_dev_na_tag") .. " ", colors.red, colors.white
+            elseif not okComp then
                 actLbl, actBg, actFg = " " .. ctx.tr("st_os_low_tag") .. " ", colors.red, colors.white
             elseif not installed then
                 actLbl, actBg, actFg = " " .. ctx.tr("st_install") .. " ", colors.lime, colors.black
@@ -647,7 +663,7 @@ end
 
 return {
     id = "store",
-    version = "10.12.0",
+    version = "11.1.0",
     order = 60,
     system = true,
     author = "StealthOS",
@@ -757,6 +773,7 @@ return {
         elseif k == "st_fetch" then fetchStore(ctx) return true
         elseif k == "st_dl_app" then installCloudItem(ctx, v) return true
         elseif k == "st_go_os_upd" then ctx.openApp("setting", { openView = "update" }) return true
+        elseif k == "st_dev_blocked" then if ctx.playSfx then ctx.playSfx("error") end st.status = { ok = false, msg = ctx.tr("st_dev_na_err") } return true
         elseif k == "st_run_diag" then runDiagnostics(ctx) return true end
         return false
     end,

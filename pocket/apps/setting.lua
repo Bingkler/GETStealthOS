@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v11.0 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v11.1 (/apps/setting.lua)
 -- 含：应用锁、三语菜单、云端账号与本地节点、云端数据备份（天气/汇率/股市/备忘录）、系统更新
 -- ==========================================
 
@@ -208,12 +208,27 @@ local function renderNodeMenu(ctx)
     ui.btn(2, 8, ui.center(ctx.tr("set_bk_btn"), cardW), colors.cyan, colors.black, "set_open_bk", nil)
     ui.btn(2, 10, ui.center(ctx.tr("set_scan_node"), cardW), colors.lime, colors.black, "node_scan", nil)
 
+    local isTab = (ctx.device and ctx.device.type == "tablet")
+    if isTab and ctx.cfg.pairedPocketCid then
+        b.setCursorPos(2, 4) b.setTextColor(colors.yellow)
+        b.write(ui.clip(ctx.tr("tab_paired_lbl", ctx.cfg.pairedPocketCid), cardW))
+    end
+
     local y = 12
     if ctx.auth.status == "active" then
-        local bwL = math.floor((cardW - 1) / 2)
-        local bwR = cardW - bwL - 1
-        ui.btn(2,           y, ui.center(ctx.tr("set_chg_own"),     bwL), colors.lightBlue, colors.black, "set_chg_owner", nil)
-        ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("set_unbind_node"), bwR), colors.orange,    colors.black, "node_unbind",   nil)
+        if isTab then
+            ui.btn(2, y, ui.center(ctx.tr("set_unbind_node"), cardW), colors.orange, colors.black, "node_unbind", nil)
+        else
+            local bwL = math.floor((cardW - 1) / 2)
+            local bwR = cardW - bwL - 1
+            ui.btn(2,           y, ui.center(ctx.tr("set_chg_own"),     bwL), colors.lightBlue, colors.black, "set_chg_owner", nil)
+            ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("set_unbind_node"), bwR), colors.orange,    colors.black, "node_unbind",   nil)
+        end
+        y = y + 2
+    end
+    if isTab then
+        local isMon = (ctx.ui.monSide ~= nil)
+        ui.btn(2, y, ui.center(ctx.tr(isMon and "tab_disp_mon" or "tab_disp_pc"), cardW), colors.blue, colors.white, "tab_toggle_disp", nil)
         y = y + 2
     end
 
@@ -301,7 +316,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.0.0"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.1.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -428,7 +443,7 @@ end
 
 return {
     id = "setting",
-    version = "11.0.0",
+    version = "11.1.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
@@ -525,6 +540,7 @@ return {
         elseif k == "set_chg_pin" then ctx.startChangePin() return true
         elseif k == "set_chg_owner" then ctx.startChangeOwner() return true
         elseif k == "node_scan" then ctx.startLocalProbe(true) return true
+        elseif k == "tab_toggle_disp" then if ctx.toggleDisplay then ctx.toggleDisplay() end return true
         elseif k == "node_unbind" then
             ctx.unbindLocal()
             st.status = { ok = true, msg = ctx.tr("set_unbound_ok") }

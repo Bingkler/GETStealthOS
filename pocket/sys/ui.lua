@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.0.0 UI 渲染引擎 ("Aurora Tactile")
+-- Stealth OS v11.1.0 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -8,10 +8,17 @@
 --   4. 顶栏升级三级信号品质指示灯 + 静音状态标识
 -- ==========================================
 
+local DEV = require("sys.device")
+
 local UI = {
     w = 26,
     h = 20,
     buf = nil,
+    parent = nil,
+    mon = nil,
+    monSide = nil,
+    displayPref = "auto",
+    isTablet = (DEV.type == "tablet"),
     hitboxes = {},
     ucharMode = "byte_nil",
     theme = "midnight",
@@ -86,9 +93,81 @@ local function setPalRgb(col, r, g, b)
     if UI.buf and UI.buf.setPaletteColor then
         pcall(UI.buf.setPaletteColor, col, r, g, b)
     end
+    if UI.parent and UI.parent.setPaletteColor then
+        pcall(UI.parent.setPaletteColor, col, r, g, b)
+    end
     if term.setPaletteColor then
         pcall(term.setPaletteColor, col, r, g, b)
     end
+end
+
+local function findColorMonitor()
+    if DEV.type ~= "tablet" then return nil, nil end
+    local best, bestSide, bestArea = nil, nil, 0
+    for _, side in ipairs(peripheral.getNames()) do
+        local isMon = (peripheral.hasType and peripheral.hasType(side, "monitor")) or (peripheral.getType(side) == "monitor")
+        if isMon then
+            local m = peripheral.wrap(side)
+            if m and type(m.isColor) == "function" and m.isColor() then
+                local ok, mw, mh = pcall(m.getSize)
+                local area = (ok and mw and mh) and (mw * mh) or 1
+                if area >= bestArea then
+                    best, bestSide, bestArea = m, side, area
+                end
+            end
+        end
+    end
+    return best, bestSide
+end
+
+local function drawHostMirrorNotice()
+    if not UI.monSide then return end
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.cyan)
+    term.clear()
+    term.setCursorPos(2, 2)
+    term.write("STEALTH OS TABLET v11.1.0")
+    term.setCursorPos(2, 4)
+    term.setTextColor(colors.lime)
+    term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
+    term.setCursorPos(2, 6)
+    term.setTextColor(colors.white)
+    term.write("Tap the monitor to interact.")
+    term.setCursorPos(2, 7)
+    term.setTextColor(colors.yellow)
+    term.write("Type here for keyboard input!")
+    term.setCursorPos(2, 9)
+    term.setTextColor(colors.lightGray)
+    term.write("Press [F2] to toggle Built-in / Monitor.")
+end
+
+function UI.setupDisplay(pref)
+    if pref == "auto" or pref == "builtin" then UI.displayPref = pref end
+    local mon, side = nil, nil
+    if DEV.type == "tablet" and UI.displayPref ~= "builtin" then
+        mon, side = findColorMonitor()
+    end
+    if mon then
+        pcall(mon.setTextScale, 1.0)
+        local mw, mh = mon.getSize()
+        if mw < 46 or mh < 19 then
+            pcall(mon.setTextScale, 0.5)
+            mw, mh = mon.getSize()
+        end
+        UI.mon = mon
+        UI.monSide = side
+        UI.parent = mon
+        UI.w, UI.h = mw, mh
+    else
+        UI.mon = nil
+        UI.monSide = nil
+        UI.parent = term.current()
+        UI.w, UI.h = UI.parent.getSize()
+    end
+    UI.applyTheme(UI.theme)
+    UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
+    UI.applyTheme(UI.theme)
+    if UI.monSide then drawHostMirrorNotice() end
 end
 
 function UI.isValidTheme(themeId)
@@ -154,12 +233,9 @@ function UI.detectCharMode()
     UI.ucharMode = "byte_nil"
 end
 
-function UI.init()
+function UI.init(displayPref)
     UI.detectCharMode()
-    UI.w, UI.h = term.getSize()
-    UI.applyTheme(UI.theme)
-    UI.buf = window.create(term.current(), 1, 1, UI.w, UI.h, false)
-    UI.applyTheme(UI.theme)
+    UI.setupDisplay(displayPref or "auto")
 end
 
 function UI.uchars(str)
@@ -278,7 +354,8 @@ function UI.isPressedRect(x1, x2, y1, y2, kind)
 end
 
 function UI.beginFrame()
-    UI.w, UI.h = term.getSize()
+    local par = UI.parent or term.current()
+    UI.w, UI.h = par.getSize()
     UI.buf.reposition(1, 1, UI.w, UI.h)
     UI.hitboxes = {}
     if UI.pressed then UI.pressed.customPainted = false end

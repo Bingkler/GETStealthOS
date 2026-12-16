@@ -1,5 +1,5 @@
 {
-  "version": "11.0.0",
+  "version": "11.1.0",
   "target": "pocket",
   "files": [
     {
@@ -41,6 +41,10 @@
     {
       "path": "sys/app_manager.lua",
       "url": "/files/pocket/sys/app_manager.lua"
+    },
+    {
+      "path": "sys/device.lua",
+      "url": "/files/pocket/sys/device.lua"
     },
     {
       "path": "sys/kernel.lua",

@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v11.0.0（地下 Command Computer · 零丢包双队列架构）
+-- Stealth OS 本地服务端 v11.1.0（地下 Command Computer · 零丢包双队列架构）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "11.0.0",
+    VERSION = "11.1.0",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -1579,6 +1579,58 @@ function NET.handleMessage(sid, msg)
         return
     end
 
+    if t == "register_tablet" then
+        local pCid = tonumber(msg.pairedPocketCid)
+        local pOwn = string.lower(tostring(msg.owner or ""))
+        local cUser = string.lower(tostring(msg.cloudUser or ""))
+        local matchedId, matchedDev = nil, nil
+
+        if pCid and S.devices[pCid] and S.devices[pCid].status == "active" then
+            matchedId, matchedDev = pCid, S.devices[pCid]
+        else
+            for id, d in pairs(S.devices) do
+                if type(d) == "table" and d.status == "active" then
+                    local dcu = string.lower(tostring(d.cloudUser or ""))
+                    local dow = string.lower(tostring(d.owner or ""))
+                    if (cUser ~= "" and dcu == cUser) or (pOwn ~= "" and dow == pOwn) then
+                        matchedId, matchedDev = id, d
+                        break
+                    end
+                end
+            end
+        end
+
+        if not matchedDev then
+            local errMsg = (lang == "en") and "Bind your paired Pocket to this Local Node first!"
+                or ((lang == "zh_hk") and "請先於綁定的手機端連線此本機節點！" or "请先在绑定的手机端连接此本地节点！")
+            NET.send(sid, { type = "tablet_reg_res", ok = false, msg = errMsg })
+            return
+        end
+
+        local appsCopy = {}
+        for ak, av in pairs(matchedDev.apps or U.defaultApps(matchedDev.isMaster == true)) do
+            appsCopy[ak] = (av == true)
+        end
+        S.devices[sid] = {
+            owner = matchedDev.owner,
+            status = "active",
+            isMaster = (matchedDev.isMaster == true),
+            isTablet = true,
+            pairedPocketCid = matchedId,
+            cloudUser = msg.cloudUser or matchedDev.cloudUser,
+            cloudEmail = msg.cloudEmail or matchedDev.cloudEmail,
+            apps = appsCopy,
+            lang = lang
+        }
+        U.saveDevices()
+        local okMsg = (lang == "en") and ("Tablet bound via Pocket #" .. tostring(matchedId))
+            or ((lang == "zh_hk") and ("平板已繼承手機 #" .. tostring(matchedId) .. " 權限綁定！") or ("平板已继承手机 #" .. tostring(matchedId) .. " 权限绑定！"))
+        NET.send(sid, { type = "tablet_reg_res", ok = true, msg = okMsg })
+        NET.pushAuthState(sid, false)
+        NET.pushDevicesToMasters()
+        return
+    end
+
     if t == "register" then
         local owner = msg.owner
         if not U.validPlayerName(owner) then
@@ -2086,7 +2138,7 @@ local function pollLoop()
             if not okRun then S.lastErr = tostring(err) else S.lastErr = nil end
 
             term.setCursorPos(1, 1) term.setTextColor(colors.lime) term.clearLine()
-            term.write("STEALTH OS NODE v11.0 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
+            term.write("STEALTH OS NODE v11.1 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
             term.setCursorPos(1, 2) term.setTextColor(colors.cyan) term.clearLine()
             term.write("Node: " .. tostring(S.cfg.nodeId) .. " | Cloud: " .. tostring(S.cloudStatus))
             term.setCursorPos(1, 3) term.setTextColor(colors.white) term.clearLine()

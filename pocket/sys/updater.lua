@@ -1,16 +1,19 @@
 -- ==========================================
--- Stealth OS v11.0.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- Stealth OS v11.1.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
 -- 特性：
 --   1. 非阻塞后台定时检查云端商店与系统版本清单
 --   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/pocket.json)，1 次请求拉完所有文件；
 --      自动降级为逐文件下载 + 3 次自动重试 + 复用已拉取清单缓存，彻底解决多文件丢包与误报 JSON 错误
 -- ==========================================
 
+local DEV = require("sys.device")
+
 local UPD = {
-    OS_VERSION   = "11.0.0",
+    OS_VERSION   = "11.1.0",
+    DEVICE_TYPE  = DEV.type or "pocket",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
-    MANIFEST_URL = "https://get.stealthos.tech/manifest/pocket.json",
-    BUNDLE_URL   = "https://get.stealthos.tech/bundle/pocket.json",
+    MANIFEST_URL = "https://get.stealthos.tech/manifest/" .. (DEV.type or "pocket") .. ".json",
+    BUNDLE_URL   = "https://get.stealthos.tech/bundle/" .. (DEV.type or "pocket") .. ".json",
     GET_BASE     = "https://get.stealthos.tech",
 
     appUpdates     = {},  -- [id] = { id, oldVer, newVer, item }
@@ -46,14 +49,38 @@ function UPD.meetsMinOs(minVer)
     return UPD.cmpVer(UPD.OS_VERSION, minVer) >= 0
 end
 
+
+function UPD.checkAppCompat(item)
+    if type(item) ~= "table" then return true, "ok", nil, nil end
+    local comp = item.compat
+    if type(comp) == "table" then
+        local req = comp[UPD.DEVICE_TYPE]
+        if type(req) ~= "string" or req == "" then
+            return false, "device", nil, comp
+        end
+        if not UPD.meetsMinOs(req) then
+            return false, "version", req, comp
+        end
+        return true, "ok", req, comp
+    end
+    local mv = item.min_os or item.minOs
+    if type(mv) == "string" and mv ~= "" then
+        if not UPD.meetsMinOs(mv) then
+            return false, "version", mv, nil
+        end
+        return true, "ok", mv, nil
+    end
+    return true, "ok", nil, nil
+end
+
 function UPD.recomputeAppUpdates(ctx)
     local ups, cnt = {}, 0
     if type(UPD.cloudApps) == "table" then
         for _, item in ipairs(UPD.cloudApps) do
             if type(item) == "table" and type(item.id) == "string" then
                 local inst = ctx.apps.get(item.id)
-                local reqOs = item.min_os or item.minOs
-                if inst and UPD.cmpVer(item.version, inst.version) > 0 and UPD.meetsMinOs(reqOs) then
+                local okComp = UPD.checkAppCompat(item)
+                if inst and UPD.cmpVer(item.version, inst.version) > 0 and okComp then
                     ups[item.id] = {
                         id = item.id,
                         oldVer = tostring(inst.version or "?"),
