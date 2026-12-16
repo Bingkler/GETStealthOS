@@ -938,13 +938,13 @@ local function renderTabletDesktop()
     local sigOk, _, sigLv, rttMs = NET.sigInfo()
     local edit = (S.deskEdit == true)
 
-    local hdrTxt = edit and tr("sort_hdr") or ((isLocal and sigOk) and (" " .. clockStr(S.desktopInfo.daytime) .. "  TABLET OS") or " STEALTH OS TABLET")
+    local hdrTxt = edit and tr("sort_title") or ((isLocal and sigOk) and (" " .. clockStr(S.desktopInfo.daytime) .. "  TABLET OS") or " STEALTH OS TABLET")
     UI.header(ctx, hdrTxt, edit and colors.orange or colors.gray, edit and colors.black or colors.white, not edit)
 
-    local deskApps = AM.visibleDesktopApps(ctx)
-    local sideW = math.max(15, math.min(22, math.floor(w * 0.30)))
+    local deskApps = AM.getDesktopApps(ctx)
+    local sideW = math.max(14, math.min(22, math.floor(w * 0.30)))
     local leftW = w - sideW - 3
-    local cols = (leftW >= 42) and 4 or 3
+    local cols = (leftW >= 42) and 4 or ((leftW >= 30) and 3 or 2)
     local rowsVis = math.max(2, math.min(4, math.floor((h - 6) / 4)))
     local perPage = cols * rowsVis
     local totPages = math.max(1, math.ceil(#deskApps / perPage))
@@ -1084,7 +1084,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.1.2", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.1.3", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1292,7 +1292,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.1.2", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.1.3", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1854,7 +1854,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.2 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.3 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
