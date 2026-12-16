@@ -204,23 +204,29 @@ local function renderNodeMenu(ctx)
         b.setTextColor(colors.gray) b.write(ctx.tr("set_node_none"))
     end
 
-    -- 云端备份入口（天气 / 汇率 / 股市 / 备忘录）
-    ui.btn(2, 8, ui.center(ctx.tr("set_bk_btn"), cardW), colors.cyan, colors.black, "set_open_bk", nil)
-    ui.btn(2, 10, ui.center(ctx.tr("set_scan_node"), cardW), colors.lime, colors.black, "node_scan", nil)
-
     local isTab = (ctx.device and ctx.device.type == "tablet")
     if isTab and ctx.cfg.pairedPocketCid then
         b.setCursorPos(2, 4) b.setTextColor(colors.yellow)
         b.write(ui.clip(ctx.tr("tab_paired_lbl", ctx.cfg.pairedPocketCid), cardW))
     end
 
-    local y = 12
+    local bwL = math.floor((cardW - 1) / 2)
+    local bwR = cardW - bwL - 1
+    local y = 8
+    if isTab then
+        ui.btn(2,           y, ui.center(ctx.tr("set_bk_btn"),    bwL), colors.cyan, colors.black, "set_open_bk", nil)
+        ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("set_scan_node"), bwR), colors.lime, colors.black, "node_scan",   nil)
+        y = y + 2
+    else
+        ui.btn(2, 8,  ui.center(ctx.tr("set_bk_btn"),    cardW), colors.cyan, colors.black, "set_open_bk", nil)
+        ui.btn(2, 10, ui.center(ctx.tr("set_scan_node"), cardW), colors.lime, colors.black, "node_scan",   nil)
+        y = 12
+    end
+
     if ctx.auth.status == "active" then
         if isTab then
             ui.btn(2, y, ui.center(ctx.tr("set_unbind_node"), cardW), colors.orange, colors.black, "node_unbind", nil)
         else
-            local bwL = math.floor((cardW - 1) / 2)
-            local bwR = cardW - bwL - 1
             ui.btn(2,           y, ui.center(ctx.tr("set_chg_own"),     bwL), colors.lightBlue, colors.black, "set_chg_owner", nil)
             ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("set_unbind_node"), bwR), colors.orange,    colors.black, "node_unbind",   nil)
         end
@@ -230,10 +236,18 @@ local function renderNodeMenu(ctx)
         local isMon = (ctx.ui.monSide ~= nil)
         local scPref = ctx.cfg.scalePref or "auto"
         local scTxt = (scPref == "auto") and ctx.tr("tab_scale_auto") or (tostring(scPref) .. "x")
-        local bwL = math.floor((cardW - 1) / 2)
-        local bwR = cardW - bwL - 1
         ui.btn(2,           y, ui.center(ctx.tr(isMon and "tab_disp_mon" or "tab_disp_pc"), bwL), colors.blue,   colors.white, "tab_toggle_disp", nil)
         ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("tab_scale_lbl", scTxt), bwR),                    colors.purple, colors.white, "tab_cycle_scale", nil)
+        y = y + 2
+
+        local hasWall = (type(ctx.cfg.wall) == "table" and ctx.cfg.wall.tl ~= nil)
+        if hasWall then
+            local cw = math.max(6, ui.ulen(ctx.tr("tab_wall_clr")) + 2)
+            ui.btn(2,          y, ui.center(ctx.tr("tab_wall_ok"),  cardW - cw - 1), colors.lime, colors.black, "tab_wall_wiz", nil)
+            ui.btn(w - cw,     y, ui.center(ctx.tr("tab_wall_clr"), cw),             colors.red,  colors.white, "tab_wall_clr", nil)
+        else
+            ui.btn(2, y, ui.center(ctx.tr("tab_wall_btn"), cardW), colors.yellow, colors.black, "tab_wall_wiz", nil)
+        end
         y = y + 2
     end
 
@@ -321,7 +335,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.2.2"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.3.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -448,7 +462,7 @@ end
 
 return {
     id = "setting",
-    version = "11.2.2",
+    version = "11.3.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
@@ -547,6 +561,8 @@ return {
         elseif k == "node_scan" then ctx.startLocalProbe(true) return true
         elseif k == "tab_toggle_disp" then if ctx.toggleDisplay then ctx.toggleDisplay() end return true
         elseif k == "tab_cycle_scale" then if ctx.cycleScale then ctx.cycleScale() end return true
+        elseif k == "tab_wall_wiz" then if ctx.startWallWizard then ctx.startWallWizard() end return true
+        elseif k == "tab_wall_clr" then if ctx.clearWallConfig then ctx.clearWallConfig() st.status = { ok = true, msg = ctx.tr("wall_cleared") } end return true
         elseif k == "node_unbind" then
             ctx.unbindLocal()
             st.status = { ok = true, msg = ctx.tr("set_unbound_ok") }

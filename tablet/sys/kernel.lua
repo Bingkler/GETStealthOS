@@ -49,7 +49,8 @@ local S = {
         pairedPocketCid = nil,
         pairedOwner = nil,
         displayPref = "auto",
-        scalePref = "auto"
+        scalePref = "auto",
+        wall = nil
     },
     -- 本地服务端节点授权状态（独立于云端系统激活，可为 none / unregistered / pending / active / rejected）
     auth = {
@@ -86,6 +87,7 @@ local S = {
     otpExpires = 0, otpTarget = "",
     otpPending = nil, -- { purpose, code, sentAt, retries }
     t2fa = { challenge = nil, expires = 0, input = "", msg = "", msgCol = colors.lightGray, busy = false },
+    wallWiz = nil, -- { step = 1..5, picks = {}, msg = "", mons = {} }
     pendingApp = nil, tempNewPin = nil,
 
     activeAppId = nil,
@@ -160,6 +162,9 @@ local function loadCfg()
                     S.cfg.pairedOwner = t.pairedOwner
                     if t.displayPref == "auto" or t.displayPref == "builtin" then S.cfg.displayPref = t.displayPref end
                     if t.scalePref == "auto" or (type(t.scalePref) == "number" and t.scalePref >= 0.5 and t.scalePref <= 5.0) then S.cfg.scalePref = t.scalePref end
+                    if type(t.wall) == "table" and t.wall.tl and t.wall.tr and t.wall.bl and t.wall.br then
+                        S.cfg.wall = t.wall
+                    end
                 else
                     saveCfg()
                 end
@@ -262,6 +267,7 @@ local function closeCurrentApp()
         local cur = AM.get(S.activeAppId)
         if cur and type(cur.onClose) == "function" then pcall(cur.onClose, ctx) end
     end
+    if UI.wallActive then UI.exitWallMode() end
     UI.setAppScale(nil)
     VKB.hide()
     S.activeAppId = nil
@@ -792,7 +798,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v11.2 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v11.3 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -1087,7 +1093,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.2.2", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.3.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1295,10 +1301,158 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.2.2", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.3.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
+end
+
+
+-- ================= [2x2 一机四屏拼接校准向导] =================
+
+local WALL_STEPS = { "tl", "tr", "bl", "br", "primary" }
+
+local function paintWallWizardMonitors()
+    local wz = S.wallWiz
+    if not wz or DEV.type ~= "tablet" then return end
+    local stepKey = WALL_STEPS[wz.step] or "tl"
+    local stepPrompt = tr("wall_step_" .. stepKey)
+    local assignedMap = {}
+    for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
+        if wz.picks[q] then assignedMap[wz.picks[q]] = q end
+    end
+
+    UI.ignoreResizeUntil = now() + 1.0
+    for _, item in ipairs(UI.listColorMonitors()) do
+        if item.side ~= UI.monSide or wz.step <= 5 then
+            local m = item.mon
+            local q = assignedMap[item.side]
+            pcall(function()
+                if m.setTextScale then m.setTextScale(1.5) end
+                local mw, mh = m.getSize()
+                if mw < 24 then m.setTextScale(1.0) mw, mh = m.getSize() end
+                if m.setCursorBlink then m.setCursorBlink(false) end
+                local bg, fg, bigTxt, subTxt
+                if stepKey == "primary" then
+                    if q then
+                        bg, fg = colors.orange, colors.black
+                        bigTxt = "[ " .. tr("wall_q_" .. q) .. " ]"
+                        subTxt = stepPrompt
+                    else
+                        bg, fg = colors.gray, colors.lightGray
+                        bigTxt = item.side
+                        subTxt = "---"
+                    end
+                else
+                    if q then
+                        bg, fg = colors.green, colors.white
+                        bigTxt = "[ " .. tr("wall_q_" .. q) .. " ]"
+                        subTxt = item.side
+                    else
+                        bg, fg = colors.blue, colors.white
+                        bigTxt = stepPrompt
+                        subTxt = "(" .. item.side .. ")"
+                    end
+                end
+                m.setBackgroundColor(bg)
+                m.setTextColor(fg)
+                m.clear()
+                local cy = math.max(2, math.floor(mh / 2))
+                m.setCursorPos(1, cy - 1) m.write(UI.center(bigTxt, mw))
+                m.setCursorPos(1, cy + 1) m.write(UI.center(subTxt, mw))
+                if wz.msg ~= "" and mh >= 8 then
+                    m.setCursorPos(1, mh - 1) m.setTextColor(colors.yellow) m.write(UI.center(wz.msg, mw))
+                end
+            end)
+        end
+    end
+    -- 在本机终端也同步显示当前进度与取消提示
+    term.setBackgroundColor(colors.black)
+    term.clear()
+    term.setCursorPos(2, 2) term.setTextColor(colors.cyan)   term.write("STEALTH OS 2x2 WALL WIZARD")
+    term.setCursorPos(2, 4) term.setTextColor(colors.yellow) term.write(stepPrompt)
+    term.setCursorPos(2, 6) term.setTextColor(colors.white)  term.write("Monitors found: " .. tostring(#UI.listColorMonitors()))
+    term.setCursorPos(2, 8) term.setTextColor(colors.lightGray) term.write("Tap the target monitor directly, or press [ESC] to cancel.")
+end
+
+local function startWallWizard()
+    if DEV.type ~= "tablet" then return end
+    if UI.wallActive then UI.exitWallMode() end
+    local mons = UI.listColorMonitors()
+    if #mons < 4 then
+        SFX.play("error")
+        S.deskMsg, S.deskMsgUntil = tr("wall_need4", #mons), now() + 5.0
+        return
+    end
+    closeCurrentApp()
+    S.wallWiz = { step = 1, picks = {}, msg = "" }
+    SFX.play("open")
+    paintWallWizardMonitors()
+end
+
+local function cancelWallWizard()
+    S.wallWiz = nil
+    UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
+    UI.standbySecondaryMonitors()
+end
+
+local function clearWallConfig()
+    S.cfg.wall = nil
+    saveCfg()
+    UI.setWallConfig(nil)
+    if UI.wallActive then UI.exitWallMode()
+    else UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref) end
+    S.deskMsg, S.deskMsgUntil = tr("wall_cleared"), now() + 4.0
+end
+
+local function handleWallWizardTouch(side)
+    local wz = S.wallWiz
+    if not wz then return end
+    local stepKey = WALL_STEPS[wz.step]
+    if not stepKey then cancelWallWizard() return end
+
+    if stepKey == "primary" then
+        local foundQ = nil
+        for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
+            if wz.picks[q] == side then foundQ = q break end
+        end
+        if not foundQ then
+            SFX.play("error")
+            wz.msg = tr("wall_step_pri")
+            paintWallWizardMonitors()
+            return
+        end
+        S.cfg.wall = {
+            tl = wz.picks.tl, tr = wz.picks.tr,
+            bl = wz.picks.bl, br = wz.picks.br,
+            primary = foundQ
+        }
+        saveCfg()
+        S.wallWiz = nil
+        UI.setWallConfig(S.cfg.wall)
+        UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
+        UI.standbySecondaryMonitors()
+        SFX.play("unlock")
+        S.deskMsg, S.deskMsgUntil = tr("wall_done_toast"), now() + 5.0
+        render()
+        return
+    end
+
+    -- 防止同一块屏幕重复绑定两个象限
+    for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
+        if wz.picks[q] == side then
+            SFX.play("error")
+            wz.msg = tr("wall_dup")
+            paintWallWizardMonitors()
+            return
+        end
+    end
+
+    wz.picks[stepKey] = side
+    wz.msg = ""
+    SFX.play("pin", wz.step * 2)
+    wz.step = wz.step + 1
+    paintWallWizardMonitors()
 end
 
 local function renderCrash()
@@ -1314,6 +1468,10 @@ local function renderCrash()
 end
 
 local function render()
+    if S.wallWiz then
+        paintWallWizardMonitors()
+        return
+    end
     UI.beginFrame()
     if S.setupLang then renderLangSetup()
     elseif DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then renderTablet2FA()
@@ -1892,6 +2050,11 @@ local function initContext()
     ctx.closeVkb = function() VKB.hide() end
     ctx.toggleVkb = function() if DEV.type == "tablet" then VKB.toggle() end end
     ctx.setAppScale = function(sc) UI.setAppScale(sc) end
+    ctx.startWallWizard = startWallWizard
+    ctx.clearWallConfig = clearWallConfig
+    ctx.enterWallMode = function(sc) return UI.enterWallMode(sc) end
+    ctx.exitWallMode = function() UI.exitWallMode() end
+    ctx.getWallConfig = function() return S.cfg.wall end
     ctx.injectText = injectTextToCurrent
     ctx.injectKey = injectKeyToCurrent
     ctx.getActiveApp = function() return S.activeAppId or "desktop" end
@@ -1951,7 +2114,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.2.2 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.3 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
@@ -1960,6 +2123,7 @@ end
 
 function K.boot()
     loadCfg()
+    UI.setWallConfig(S.cfg.wall)
     UI.init(S.cfg.displayPref, S.cfg.scalePref)
     UI.applyTheme(S.cfg.theme)
     SFX.setMode(S.cfg.sfxMode or "normal")
@@ -1998,6 +2162,7 @@ function K.boot()
             NET.ensureModem(true)
             SFX.invalidate()
             SFX.refresh()
+            if DEV.type == "tablet" and not UI.wallActive and not S.wallWiz then UI.standbySecondaryMonitors() end
         elseif ev == "http_success" or ev == "http_failure" then
             if UPD.handleHttpEvent(ctx, ev, p1, p2) then
                 render()
@@ -2093,16 +2258,33 @@ function K.boot()
                     render()
                 end
             end
-        elseif ev == "monitor_touch" and UI.monSide and p1 == UI.monSide then
-            local hb = UI.hitTest(p2, p3)
-            if hb then
-                UI.setPressed(hb, true)
-                SFX.play("press_down")
-                render()
-                sleep(0.06)
-                UI.clearPressed()
-                executeHit(hb)
-                render()
+        elseif ev == "monitor_touch" then
+            if S.wallWiz then
+                handleWallWizardTouch(p1)
+            elseif UI.wallActive and S.activeAppId and not S.appCrash then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onWallTouch) == "function" then
+                    local ok, chg = pcall(app.onWallTouch, ctx, p1, p2, p3)
+                    if not ok then
+                        if UI.wallActive then UI.exitWallMode() end
+                        S.appCrash = { id = S.activeAppId, err = tostring(chg) }
+                        render()
+                    elseif chg then
+                        render()
+                    end
+                end
+            elseif UI.monSide and p1 == UI.monSide then
+                -- 平时严格仅允许主屏操作，其他 3 块副屏触摸完全忽略
+                local hb = UI.hitTest(p2, p3)
+                if hb then
+                    UI.setPressed(hb, true)
+                    SFX.play("press_down")
+                    render()
+                    sleep(0.06)
+                    UI.clearPressed()
+                    executeHit(hb)
+                    render()
+                end
             end
         elseif ev == "monitor_resize" and UI.monSide and p1 == UI.monSide then
             if not UI.shouldIgnoreResize() then
@@ -2173,7 +2355,8 @@ function K.boot()
             end
         elseif ev == "key" then
             if UI.pressed then UI.clearPressed() end
-            if DEV.type == "tablet" and p1 == keys.f2 then ctx.toggleDisplay() render()
+            if S.wallWiz then if p1 == keys.escape then cancelWallWizard() render() end
+            elseif DEV.type == "tablet" and p1 == keys.f2 then ctx.toggleDisplay() render()
             elseif DEV.type == "tablet" and p1 == keys.f3 then ctx.cycleScale() render()
             elseif not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
                 if p1 == keys.backspace and #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) render()

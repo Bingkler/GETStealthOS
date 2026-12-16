@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.2.2 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.3.0 UI (QuadWall 2x2 拼接巨幕) 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -23,6 +23,8 @@ local UI = {
     appScaleOverride = nil,
     ignoreResizeUntil = 0,
     autoScaleCache = {},
+    wall = nil,        -- { tl, tr, bl, br, primary = "bl" }
+    wallActive = false,
     SCALES = { "auto", 1.0, 1.5, 2.0, 2.5 },
     isTablet = (DEV.type == "tablet"),
     hitboxes = {},
@@ -107,20 +109,89 @@ local function setPalRgb(col, r, g, b)
     end
 end
 
+local function isColorMonitorSide(side)
+    if type(side) ~= "string" or side == "" then return nil end
+    if not peripheral.isPresent(side) then return nil end
+    local isMon = (peripheral.hasType and peripheral.hasType(side, "monitor")) or (peripheral.getType(side) == "monitor")
+    if not isMon then return nil end
+    local m = peripheral.wrap(side)
+    if m and type(m.isColor) == "function" and m.isColor() then return m end
+    return nil
+end
+
+function UI.listColorMonitors()
+    local list = {}
+    if DEV.type ~= "tablet" then return list end
+    for _, side in ipairs(peripheral.getNames()) do
+        local m = isColorMonitorSide(side)
+        if m then
+            local ok, mw, mh = pcall(m.getSize)
+            local area = (ok and mw and mh) and (mw * mh) or 1
+            table.insert(list, { side = side, mon = m, area = area, w = mw or 0, h = mh or 0 })
+        end
+    end
+    table.sort(list, function(a, b) return tostring(a.side) < tostring(b.side) end)
+    return list
+end
+
+function UI.setWallConfig(cfg)
+    if type(cfg) == "table" and cfg.tl and cfg.tr and cfg.bl and cfg.br then
+        local pk = cfg.primary
+        if pk ~= "tl" and pk ~= "tr" and pk ~= "bl" and pk ~= "br" then pk = "bl" end
+        UI.wall = { tl = cfg.tl, tr = cfg.tr, bl = cfg.bl, br = cfg.br, primary = pk }
+    else
+        UI.wall = nil
+    end
+end
+
+function UI.getWallMonitors()
+    if DEV.type ~= "tablet" or type(UI.wall) ~= "table" then return nil, 0 end
+    local res = { sides = {}, primaryKey = UI.wall.primary or "bl" }
+    local okCnt = 0
+    for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
+        local side = UI.wall[q]
+        local m = isColorMonitorSide(side)
+        if m then
+            res[q] = m
+            res.sides[q] = side
+            okCnt = okCnt + 1
+        end
+    end
+    res.primarySide = res.sides[res.primaryKey]
+    if okCnt < 4 then return nil, okCnt end
+    return res, 4
+end
+
+-- 将所有非主屏的副显示器彻底熄屏黑底并关闭闪烁光标（平时仅允许主屏显示与操作）
+function UI.standbySecondaryMonitors()
+    if DEV.type ~= "tablet" or UI.wallActive then return end
+    for _, item in ipairs(UI.listColorMonitors()) do
+        if item.side ~= UI.monSide then
+            local m = item.mon
+            pcall(function()
+                if m.setPaletteColor then m.setPaletteColor(colors.black, 0, 0, 0) end
+                if m.setCursorBlink then m.setCursorBlink(false) end
+                m.setBackgroundColor(colors.black)
+                m.setTextColor(colors.black)
+                m.clear()
+            end)
+        end
+    end
+end
+
 local function findColorMonitor()
     if DEV.type ~= "tablet" then return nil, nil end
+    -- 若已配置 2x2 拼接墙，始终强制锁定用户指定的主屏，绝不飘到别的副屏！
+    if type(UI.wall) == "table" then
+        local pk = UI.wall.primary or "bl"
+        local pSide = UI.wall[pk]
+        local pm = isColorMonitorSide(pSide)
+        if pm then return pm, pSide end
+    end
     local best, bestSide, bestArea = nil, nil, 0
-    for _, side in ipairs(peripheral.getNames()) do
-        local isMon = (peripheral.hasType and peripheral.hasType(side, "monitor")) or (peripheral.getType(side) == "monitor")
-        if isMon then
-            local m = peripheral.wrap(side)
-            if m and type(m.isColor) == "function" and m.isColor() then
-                local ok, mw, mh = pcall(m.getSize)
-                local area = (ok and mw and mh) and (mw * mh) or 1
-                if area >= bestArea then
-                    best, bestSide, bestArea = m, side, area
-                end
-            end
+    for _, item in ipairs(UI.listColorMonitors()) do
+        if item.area >= bestArea then
+            best, bestSide, bestArea = item.mon, item.side, item.area
         end
     end
     return best, bestSide
@@ -132,7 +203,7 @@ local function drawHostMirrorNotice()
     term.setTextColor(colors.cyan)
     term.clear()
     term.setCursorPos(2, 2)
-    term.write("STEALTH OS TABLET v11.1.0")
+    term.write("STEALTH OS TABLET v11.3.0")
     term.setCursorPos(2, 4)
     term.setTextColor(colors.lime)
     term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
@@ -232,6 +303,7 @@ function UI.setupDisplay(pref, scalePref, forceProbe)
     UI.applyTheme(UI.theme)
     UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
     UI.applyTheme(UI.theme)
+    if not UI.wallActive then UI.standbySecondaryMonitors() end
     if UI.monSide then drawHostMirrorNotice() end
 end
 
@@ -305,6 +377,38 @@ function UI.setAppScale(sc)
     if DEV.type == "tablet" and UI.monSide then
         UI.setupDisplay(UI.displayPref, UI.scalePref)
     end
+end
+
+
+function UI.enterWallMode(scale)
+    local wm, cnt = UI.getWallMonitors()
+    if not wm then return nil, cnt end
+    local sc = (type(scale) == "number" and scale >= 0.5 and scale <= 5.0) and scale or 0.5
+    UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 1.25
+    UI.wallActive = true
+    for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
+        local m = wm[q]
+        pcall(function()
+            if m.setCursorBlink then m.setCursorBlink(false) end
+            applyMonScaleSafe(m, sc)
+        end)
+    end
+    -- 主屏缓冲区同步调整到目标缩放尺寸（供主屏悬浮控制条复用）
+    if UI.mon then
+        UI.curScale = sc
+        UI.w, UI.h = UI.mon.getSize()
+        UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
+    end
+    return wm, 4
+end
+
+function UI.exitWallMode()
+    if not UI.wallActive then return end
+    UI.wallActive = false
+    UI.appScaleOverride = nil
+    UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 1.25
+    UI.setupDisplay(UI.displayPref, UI.scalePref)
+    UI.standbySecondaryMonitors()
 end
 
 function UI.init(displayPref, scalePref)
