@@ -516,18 +516,18 @@ local function renderTablet2FA()
     local b, w, h = UI.buf, UI.w, UI.h
     UI.header(ctx, tr("tab_2fa_hdr"), colors.blue, colors.white, false)
 
-    local bw = math.min(46, w - 2)
+    local bw = math.min(44, w - 2)
     local bx = math.floor((w - bw) / 2) + 1
     local tall = (h >= 22)
 
-    -- Step 1: 顶部平板请求码大卡片
+    -- Step 1: 顶部平板请求码卡片 (Rows 2..5)
     b.setCursorPos(bx, 2) b.setTextColor(colors.cyan) b.write(UI.clip(tr("tab_2fa_step1"), bw))
 
     UI.card(bx, 3, bw, 3, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     local cDisp = S.t2fa.challenge and (S.t2fa.challenge:sub(1, 3) .. "   " .. S.t2fa.challenge:sub(4, 6)) or "... ..."
     local rem = S.t2fa.challenge and math.max(0, math.ceil(S.t2fa.expires - now())) or 0
-    local regW = math.max(10, UI.ulen(tr("tab_2fa_regen")) + 4)
+    local regW = math.max(9, UI.ulen(tr("tab_2fa_regen")) + 4)
     b.setCursorPos(bx + 2, 4) b.setTextColor(colors.yellow) b.write(UI.center(cDisp, bw - 3 - regW))
     UI.bigBtn(bx + bw - regW, 3, regW, 3, tr("tab_2fa_regen"), colors.blue, colors.white, "t2fa_regen", nil)
     b.setBackgroundColor(colors.gray)
@@ -535,65 +535,52 @@ local function renderTablet2FA()
     b.write(UI.center(string.format("TAB #%d · %ds", os.getComputerID(), rem), bw - 3 - regW))
     b.setBackgroundColor(colors.black)
 
-    -- Step 2: 输入手机 2FA APP 生成的 6 位生效码
-    b.setCursorPos(bx, 7) b.setTextColor(colors.yellow) b.write(UI.clip(tr("tab_2fa_step2"), bw))
-    UI.card(bx, 8, bw, 2, colors.lime, colors.gray)
+    -- Step 2: 合并式 2 行高绿色卡片 (Rows 7..8，第 6 行为呼吸留白)
+    UI.card(bx, 7, bw, 2, colors.lime, colors.gray)
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(bx + 2, 7) b.setTextColor(colors.yellow)
+    b.write(UI.clip(tr("tab_2fa_step2"), bw - 3))
     local slots = {}
     for i = 1, 6 do
         local ch = (i <= #S.t2fa.input) and S.t2fa.input:sub(i, i) or "_"
         table.insert(slots, "[" .. ch .. "]")
     end
-    b.setBackgroundColor(colors.gray)
-    b.setCursorPos(bx + 2, 9) b.setTextColor(#S.t2fa.input == 6 and colors.lime or colors.yellow)
+    b.setCursorPos(bx + 2, 8) b.setTextColor(#S.t2fa.input == 6 and colors.lime or colors.white)
     b.write(UI.center(table.concat(slots, " "), bw - 3))
     b.setBackgroundColor(colors.black)
 
-    -- 超大 2 行高触控数字小键盘（2行x6列，零键盘轻松点按！）
+    -- 超大 2 行高触控数字小键盘 (Rows 10..11 与 13..14，中间 Row 12 留白防误触！)
     local pad = {
-        { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" } },
-        { { "4", "d", "4" }, { "5", "d", "5" }, { "6", "d", "6" } },
-        { { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" } },
-        { { tr("clr"), "clr", nil }, { "0", "d", "0" }, { "<-", "del", nil } }
+        { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" }, { "4", "d", "4" }, { "5", "d", "5" }, { "C",  "clr", nil } },
+        { { "6", "d", "6" }, { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" }, { "0", "d", "0" }, { "<-", "del", nil } }
     }
-    if DEV.type == "tablet" and w >= 36 then
-        local bw = math.min(36, w - 4)
-        local kw = math.floor((bw - 4) / 3)
-        local totW = kw * 3 + 4
-        local sx = math.floor((w - totW) / 2) + 1
-        local kh = (h >= 22) and 2 or 1
-        local stepY = kh + 1
-        local startY = otp and 7 or 7
-        for rIdx, row in ipairs(pad) do
-            local ky = startY + (rIdx - 1) * stepY
-            for cIdx, kItem in ipairs(row) do
-                local kx = sx + (cIdx - 1) * (kw + 2)
-                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
-                local fg = (bg == colors.orange) and colors.black or colors.white
-                UI.bigBtn(kx, ky, kw, kh, kItem[1], bg, fg, "sys_pin_" .. kItem[2], kItem[3])
-            end
+    local keyH = 2
+    local gapY = 1
+    local kw = math.max(4, math.floor((bw - 5) / 6))
+    local totW = kw * 6 + 5
+    local sx = math.floor((w - totW) / 2) + 1
+    local padY = 10
+    for rIdx, row in ipairs(pad) do
+        local ky = padY + (rIdx - 1) * (keyH + gapY)
+        for cIdx, kItem in ipairs(row) do
+            local kx = sx + (cIdx - 1) * (kw + 1)
+            local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
+            local fg = (bg == colors.orange) and colors.black or colors.white
+            UI.bigBtn(kx, ky, kw, keyH, kItem[1], bg, fg, "t2fa_" .. kItem[2], kItem[3])
         end
-        local subY = startY + 4 * stepY
-        if otp and subY <= h - 2 then
-            UI.bigBtn(sx, subY, totW, math.min(2, h - subY - 1), tr("otp_resend"), colors.blue, colors.white, "sys_otp_resend", nil)
-        elseif S.pinMode == "set1" and subY <= h - 2 then
-            UI.btn(sx, math.min(h - 2, subY), UI.center(tr("tab_skip_pin"), totW), colors.brown, colors.lightGray, "tab_skip_pin", nil)
-        end
-    else
-        local kw = 5
-        local sx = math.floor((w - (kw * 3 + 4)) / 2) + 1
-        local startY = otp and 8 or 7
-        for rIdx, row in ipairs(pad) do
-            local ky = startY + (rIdx - 1) * 2
-            for cIdx, kItem in ipairs(row) do
-                local kx = sx + (cIdx - 1) * (kw + 2)
-                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
-                local fg = (bg == colors.orange) and colors.black or colors.white
-                UI.btn(kx, ky, UI.center(kItem[1], kw), bg, fg, "sys_pin_" .. kItem[2], kItem[3])
-            end
-        end
-        if otp then
-            UI.btn(sx, 16, UI.center(tr("otp_resend"), kw * 3 + 4), colors.blue, colors.white, "sys_otp_resend", nil)
-        end
+    end
+
+    -- 超大确认激活按钮 (Rows 16..17 或 16..18)
+    local actY = 16
+    local actH = tall and 3 or 2
+    local ready = (#S.t2fa.input == 6 and not S.t2fa.busy)
+    UI.bigBtn(bx, actY, bw, actH, tr("tab_2fa_btn"), ready and colors.lime or colors.gray, ready and colors.black or colors.lightGray, "t2fa_submit", nil)
+
+    local msgY = actY + actH
+    if S.t2fa.msg ~= "" and msgY < h then
+        b.setCursorPos(bx, tall and math.min(h - 1, msgY + 1) or msgY)
+        b.setTextColor(S.t2fa.msgCol or colors.lightGray)
+        b.write(UI.center(S.t2fa.msg, bw))
     end
 
     UI.footerBar(colors.gray)
@@ -601,7 +588,7 @@ local function renderTablet2FA()
     UI.btn(1, h, lgLbl, colors.orange, colors.black, "t2fa_lang", nil)
     local scPref = S.cfg.scalePref or "auto"
     local scLbl = " " .. tr("tab_scale_lbl", scPref == "auto" and tr("tab_scale_auto") or (tostring(scPref) .. "x")) .. " "
-    UI.btn(w - UI.ulen(scLbl) + 1, h, scLbl, colors.purple, colors.white, "sys_cycle_scale", nil)
+    UI.btn(math.max(2, w - UI.ulen(scLbl)), h, scLbl, colors.purple, colors.white, "sys_cycle_scale", nil)
     b.setBackgroundColor(colors.black)
 end
 
@@ -891,25 +878,49 @@ local function renderPin()
         { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" } },
         { { "4", "d", "4" }, { "5", "d", "5" }, { "6", "d", "6" } },
         { { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" } },
-        { { tr("clr"), "clr", nil }, { "0", "d", "0" }, { tr("del"), "del", nil } }
+        { { tr("clr"), "clr", nil }, { "0", "d", "0" }, { "<-", "del", nil } }
     }
-    local kw = 6
-    local sx = math.floor((w - (kw * 3 + 4)) / 2) + 1
-    for r, row in ipairs(pad) do
-        local ky = 8 + (r - 1) * 2
-        for c, k in ipairs(row) do
-            local kx = sx + (c - 1) * (kw + 2)
-            local kbg = (k[2] == "clr") and colors.orange or ((k[2] == "del") and colors.red or colors.gray)
-            local kfg = (kbg == colors.orange) and colors.black or colors.white
-            UI.btn(kx, ky, UI.center(k[1], kw), kbg, kfg, "sys_pin_" .. k[2], k[3])
+    if DEV.type == "tablet" and w >= 36 then
+        local bw = math.min(36, w - 4)
+        local kw = math.floor((bw - 4) / 3)
+        local totW = kw * 3 + 4
+        local sx = math.floor((w - totW) / 2) + 1
+        local kh = (h >= 24) and 2 or 1
+        local stepY = kh + 1
+        local startY = 7
+        for rIdx, row in ipairs(pad) do
+            local ky = startY + (rIdx - 1) * stepY
+            for cIdx, kItem in ipairs(row) do
+                local kx = sx + (cIdx - 1) * (kw + 2)
+                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
+                local fg = (bg == colors.orange) and colors.black or colors.white
+                UI.bigBtn(kx, ky, kw, kh, kItem[1], bg, fg, "sys_pin_" .. kItem[2], kItem[3])
+            end
+        end
+        local subY = startY + 4 * stepY
+        if otp and subY <= h - 2 then
+            UI.bigBtn(sx, subY, totW, math.min(2, h - subY - 1), tr("otp_resend"), colors.blue, colors.white, "sys_otp_resend", nil)
+        elseif S.pinMode == "set1" and subY <= h - 2 then
+            UI.bigBtn(sx, subY, totW, math.min(2, h - subY - 1), tr("tab_skip_pin"), colors.brown, colors.white, "tab_skip_pin", nil)
+        end
+    else
+        local kw = 5
+        local sx = math.floor((w - (kw * 3 + 4)) / 2) + 1
+        local startY = otp and 8 or 7
+        for rIdx, row in ipairs(pad) do
+            local ky = startY + (rIdx - 1) * 2
+            for cIdx, kItem in ipairs(row) do
+                local kx = sx + (cIdx - 1) * (kw + 2)
+                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
+                local fg = (bg == colors.orange) and colors.black or colors.white
+                UI.btn(kx, ky, UI.center(kItem[1], kw), bg, fg, "sys_pin_" .. kItem[2], kItem[3])
+            end
+        end
+        if otp then
+            UI.btn(sx, 16, UI.center(tr("otp_resend"), kw * 3 + 4), colors.blue, colors.white, "sys_otp_resend", nil)
         end
     end
 
-    if otp then
-        UI.btn(sx, 16, UI.center(tr("otp_resend"), kw * 3 + 4), colors.blue, colors.white, "sys_otp_resend", nil)
-    end
-
-    b.setCursorPos(1, h - 2) b.setTextColor(colors.gray) b.write(UI.center(tr("pin_hint"), w))
     UI.footerBar(colors.gray)
     if canBack then
         UI.btn(1, h, " " .. tr("back") .. " ", colors.red, colors.white, "sys_pin_back", nil)
@@ -1073,7 +1084,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.1.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.1.2", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1281,7 +1292,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.1.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.1.2", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1843,7 +1854,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.1 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.2 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
