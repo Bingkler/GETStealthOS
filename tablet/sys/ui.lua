@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.2.1 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.2.2 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -163,7 +163,7 @@ local function applyMonScaleSafe(mon, targetScale)
     if cur and math.abs(cur - targetScale) < 0.01 then
         return false
     end
-    -- 标记 0.85 秒内忽略自己调用 setTextScale 引发的 monitor_resize 事件，彻底根治无限闪屏死循环！
+    -- 标记 0.85 秒内忽略自己调用 setTextScale 引发的 monitor_resize 事件，彻底根治无限闪屏死循环
     UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 0.85
     pcall(mon.setTextScale, targetScale)
     return true
@@ -234,6 +234,70 @@ function UI.setupDisplay(pref, scalePref, forceProbe)
     UI.applyTheme(UI.theme)
     if UI.monSide then drawHostMirrorNotice() end
 end
+
+function UI.isValidTheme(themeId)
+    return themeId == "midnight" or themeId == "aurora" or themeId == "cyber" or themeId == "classic"
+end
+
+function UI.applyTheme(themeId)
+    if not UI.isValidTheme(themeId) then themeId = "midnight" end
+    UI.theme = themeId
+    if not (term.isColor and term.isColor()) then return end
+
+    local pal = PALETTES[themeId]
+    if pal then
+        for col, hex in pairs(pal) do
+            local r = (math.floor(hex / 65536) % 256) / 255
+            local g = (math.floor(hex / 256) % 256) / 255
+            local b = (hex % 256) / 255
+            setPalRgb(col, r, g, b)
+        end
+    elseif term.nativePaletteColor then
+        for i = 0, 15 do
+            local col = 2 ^ i
+            local r, g, b = term.nativePaletteColor(col)
+            if r then setPalRgb(col, r, g, b) end
+        end
+    end
+end
+
+function UI.nextTheme(cur)
+    for i, t in ipairs(UI.THEMES) do
+        if t == cur then return UI.THEMES[(i % #UI.THEMES) + 1] end
+    end
+    return "midnight"
+end
+
+function UI.detectCharMode()
+    local probe = "你好"
+    if probe:sub(1, 1) == "你" and probe:sub(2, 2) == "好" then
+        UI.ucharMode = "char_sub"
+        return
+    end
+    if probe:byte(4) ~= nil and probe:sub(1, 3) == "你" and probe:sub(4, 6) == "好" then
+        UI.ucharMode = "byte_nil"
+        return
+    end
+    local gm = {}
+    for c in probe:gmatch("[%z\1-\127\194-\244][\128-\191]*") do table.insert(gm, c) end
+    if #gm == 2 and table.concat(gm) == probe then
+        UI.ucharMode = "gmatch"
+        return
+    end
+    if utf8 and utf8.codes then
+        local ok, t = pcall(function()
+            local r = {}
+            for _, cp in utf8.codes(probe) do table.insert(r, utf8.char(cp)) end
+            return r
+        end)
+        if ok and #t == 2 and table.concat(t) == probe then
+            UI.ucharMode = "utf8"
+            return
+        end
+    end
+    UI.ucharMode = "byte_nil"
+end
+
 
 function UI.setAppScale(sc)
     if sc == UI.appScaleOverride then return end
