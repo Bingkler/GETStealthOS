@@ -103,6 +103,7 @@ local ctx = {}
 
 -- ================= [基础工具与配置迁移] =================
 
+local render, startTablet2FA
 local function now() return os.epoch("utc") / 1000 end
 local function tr(key, ...) return LANG.tr(S.cfg.lang, key, ...) end
 
@@ -453,7 +454,7 @@ local function renderCloudAuth()
     UI.btn(w - UI.ulen(clrLbl) + 1, h, clrLbl, colors.red, colors.white, "cld_clr_field", nil)
 end
 
-local function startTablet2FA()
+startTablet2FA = function()
     S.t2fa.input = ""
     S.t2fa.challenge = nil
     S.t2fa.busy = true
@@ -1093,7 +1094,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.3.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.3.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1301,7 +1302,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.3.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.3.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1467,7 +1468,7 @@ local function renderCrash()
     UI.btn(1, h, " " .. tr("home") .. " ", colors.red, colors.white, "sys_go_home", nil)
 end
 
-local function render()
+render = function()
     if S.wallWiz then
         paintWallWizardMonitors()
         return
@@ -2114,7 +2115,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.3 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.3.1 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))

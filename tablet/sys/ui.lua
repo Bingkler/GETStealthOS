@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.3.0 UI (QuadWall 2x2 拼接巨幕) 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.3.1 UI (QuadWall 2x2 拼接巨幕) 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -203,7 +203,7 @@ local function drawHostMirrorNotice()
     term.setTextColor(colors.cyan)
     term.clear()
     term.setCursorPos(2, 2)
-    term.write("STEALTH OS TABLET v11.3.0")
+    term.write("STEALTH OS TABLET v11.3.1")
     term.setCursorPos(2, 4)
     term.setTextColor(colors.lime)
     term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
