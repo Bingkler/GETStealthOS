@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.13.1 双通道网络模块
+-- Stealth OS v11.0.0 双通道网络模块
 -- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
 --         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
 --         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
@@ -14,14 +14,18 @@ local NET = {
     serverId = nil,
     lastRx = 0,
     rxBeat = 0,
+    rttMs = nil,
+    missedHb = 0,
     hasModem = false,
+    modemDirty = true,
     rawMode = false,
     modem = nil,
     modemName = nil,
     langProvider = function() return "zh_cn" end
 }
 
-local msgSeq = 0
+local msgSeq = math.random(0, 9999)
+local bootSalt = (os.getComputerID() * 37) % 1000
 local seenIds = {}
 local seenOrder = {}
 
@@ -35,7 +39,7 @@ end
 
 local function nextMsgId()
     msgSeq = (msgSeq + 1) % 10000
-    return ((os.epoch("utc") % 200000) * 10000) + msgSeq
+    return ((os.epoch("utc") % 100000) * 10000) + ((msgSeq + bootSalt) % 10000)
 end
 
 local function isDupMsgId(id)
@@ -70,7 +74,32 @@ local function findWirelessModem()
     return nil, nil
 end
 
-function NET.ensureModem()
+function NET.invalidateModem()
+    NET.modemDirty = true
+end
+
+function NET.ensureModem(forceRescan)
+    if (not forceRescan) and (not NET.modemDirty) and NET.hasModem and NET.modem and NET.modemName then
+        if NET.rawMode then
+            local ch = myChannel()
+            if type(NET.modem.isOpen) == "function" then
+                local ok1, o1 = pcall(NET.modem.isOpen, ch)
+                local ok2, o2 = pcall(NET.modem.isOpen, CH_BROADCAST)
+                if ok1 and ok2 then
+                    if not o1 then pcall(NET.modem.open, ch) end
+                    if not o2 then pcall(NET.modem.open, CH_BROADCAST) end
+                    return true
+                end
+                -- 跨维度/重装外设导致句柄失效，降级重新扫描
+            else
+                return true
+            end
+        elseif rednet.isOpen(NET.modemName) then
+            return true
+        end
+    end
+
+    NET.modemDirty = false
     local m, nm = findWirelessModem()
     if not m or not nm then
         NET.hasModem = false
@@ -84,7 +113,6 @@ function NET.ensureModem()
     NET.modemName = nm
     NET.hasModem = true
 
-    -- 标准单外设调制器优先走原生 rednet.open
     if rednet.isOpen(nm) then
         NET.rawMode = false
         return true
@@ -187,18 +215,40 @@ end
 function NET.resetLocal()
     NET.serverId = nil
     NET.lastRx = 0
+    NET.rttMs = nil
+    NET.missedHb = 0
 end
 
-function NET.markRx(sid)
-    NET.serverId = sid
+function NET.markRx(sid, rttMs)
+    if sid then NET.serverId = sid end
     NET.lastRx = now()
+    NET.missedHb = 0
     NET.rxBeat = (NET.rxBeat % 10) + 1
+    if tonumber(rttMs) and tonumber(rttMs) >= 0 and tonumber(rttMs) < 10000 then
+        local v = math.floor(tonumber(rttMs) + 0.5)
+        NET.rttMs = NET.rttMs and math.floor(NET.rttMs * 0.5 + v * 0.5 + 0.5) or v
+    end
 end
 
+-- 宽容断连判定(15秒) + 三级信号品质：3=强(<4.5s) / 2=良(4.5-10s) / 1=弱(10-15s) / 0=断连(>15s)
 function NET.sigInfo()
-    local ok = (NET.lastRx > 0) and ((now() - NET.lastRx) < 7.0)
+    local age = (NET.lastRx > 0) and (now() - NET.lastRx) or 999
     local sp = ({ "|", "/", "-", "\\" })[(NET.rxBeat % 4) + 1]
-    return ok, sp
+    if age < 4.5 then return true, sp, 3, NET.rttMs
+    elseif age < 10.0 then return true, sp, 2, NET.rttMs
+    elseif age < 15.0 then return true, sp, 1, NET.rttMs
+    else return false, sp, 0, NET.rttMs end
+end
+
+-- 广播重连发包（用于本地节点疑似断连/切换ID时的自动重寻）
+function NET.broadcastLocal(msg)
+    if not NET.ensureModem(true) then return false end
+    msg.lang = NET.langProvider()
+    if NET.rawMode then
+        return rawTransmit(nil, msg)
+    end
+    pcall(rednet.broadcast, msg, NET.PROTOCOL)
+    return true
 end
 
 function NET.httpEnabled()

@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 内置本地应用: 短信 v10.11 (/apps/sms.lua)
+-- Stealth OS 内置本地应用: 短信 v11.0 (/apps/sms.lua)
 -- 权限：system = true, localOnly = true, authKey = "sms"
 -- 特性：
 --   1. 按终端电脑编号 (#ID) 收发本地局域网加密短信，对方可见你的编号并在同一聊天框内回复
@@ -186,11 +186,10 @@ local function sortedThreads()
     return arr
 end
 
-local function playPing()
+local function playPing(ctx)
+    if ctx and ctx.playSfx then ctx.playSfx("sms") return end
     local spk = peripheral.find("speaker")
-    if spk and type(spk.playNote) == "function" then
-        pcall(spk.playNote, "pling", 0.8, 16)
-    end
+    if spk and type(spk.playNote) == "function" then pcall(spk.playNote, "pling", 0.6, 16) end
 end
 
 local function fmtTimeShort(ts)
@@ -533,7 +532,7 @@ end
 
 return {
     id = "sms",
-    version = "10.11.0",
+    version = "11.0.0",
     order = 45,
     system = true,
     localOnly = true,
@@ -579,7 +578,7 @@ return {
                 else
                     if ctx.toast then ctx.toast(L(ctx, "toast_rx", fromId)) end
                 end
-                playPing()
+                playPing(ctx)
             end
         elseif p.type == "sms_send_res" then
             if not p.ok then

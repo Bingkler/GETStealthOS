@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.5 核心内核 (Kernel)
+-- Stealth OS v11.0 核心内核 (Aurora Tactile) (Kernel)
 -- 两段式激活：
 --   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
 --   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
@@ -11,6 +11,7 @@ local NBT  = require("sys.nbt")
 local NET  = require("sys.net")
 local AM   = require("sys.app_manager")
 local UPD  = require("sys.updater")
+local SFX  = require("sys.sfx")
 
 local K = {}
 
@@ -26,6 +27,7 @@ local S = {
         lang = "zh_cn",
         langSet = false,
         theme = "midnight",
+        sfxMode = "normal",
         pin = nil,
         locks = { player = false, world = false, rules = false, datapack = false, setting = false },
         cloudUrl = DEFAULT_API,
@@ -75,6 +77,7 @@ local S = {
     pinMode = nil,   -- nil | "boot" | "app" | "set1" | "set2" | "chg_old" | "chg_new" | "chg_cfm" | "own_pin" | "otp_reg" | "otp_owner" | "otp_new_own"
     pinInput = "", pinMsg = "", pinMsgCol = colors.lightGray,
     otpExpires = 0, otpTarget = "",
+    otpPending = nil, -- { purpose, code, sentAt, retries }
     pendingApp = nil, tempNewPin = nil,
 
     activeAppId = nil,
@@ -137,7 +140,8 @@ local function loadCfg()
                     if type(t.cloudTags) == "table" then S.cfg.cloudTags = t.cloudTags end
                     if type(t.autoUpdateMin) == "number" then S.cfg.autoUpdateMin = t.autoUpdateMin end
                     if type(t.appOrder) == "table" then S.cfg.appOrder = t.appOrder end
-                    if t.theme == "midnight" or t.theme == "cyber" or t.theme == "classic" then S.cfg.theme = t.theme end
+                    if UI.isValidTheme(t.theme) then S.cfg.theme = t.theme end
+                    if t.sfxMode == "normal" or t.sfxMode == "soft" or t.sfxMode == "off" then S.cfg.sfxMode = t.sfxMode end
                     S.cfg.localPrompted = (t.localPrompted == true)
                     S.cfg.localNodeId = t.localNodeId
                     S.cfg.localServerName = t.localServerName
@@ -152,7 +156,7 @@ local function loadCfg()
                     local tc = tf and (tf.readAll() or ""):match("^%s*(.-)%s*$") or nil
                     if tf then tf.close() end
                     pcall(fs.delete, "stealth_install_theme.dat")
-                    if tc == "midnight" or tc == "cyber" or tc == "classic" then
+                    if UI.isValidTheme(tc) then
                         S.cfg.theme = tc
                         saveCfg()
                     end
@@ -167,7 +171,7 @@ local function loadCfg()
         local tc = tf and (tf.readAll() or ""):match("^%s*(.-)%s*$") or nil
         if tf then tf.close() end
         pcall(fs.delete, "stealth_install_theme.dat")
-        if tc == "midnight" or tc == "cyber" or tc == "classic" then pickedTheme = tc end
+        if UI.isValidTheme(tc) then pickedTheme = tc end
     end
     if pickedTheme then S.cfg.theme = pickedTheme end
     if fs.exists("stealth_install_lang.dat") then
@@ -217,11 +221,26 @@ end
 local function heartbeat()
     if S.setupLang or not S.cfg.cloudActivated then return end
     if not NET.ensureModem() then return end
+    local tMs = os.epoch("utc")
     if S.auth.status == "active" then
+        local age = (NET.lastRx > 0) and (now() - NET.lastRx) or 999
+        if age > 8.0 then
+            NET.missedHb = (NET.missedHb or 0) + 1
+            if NET.missedHb >= 2 then
+                -- 自动重连机制：清理可能陈旧的 serverId 并重开调制器频段，广播重新握手
+                NET.serverId = nil
+                NET.broadcastLocal({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = tMs })
+            end
+        end
         local m, target = desiredServerMode()
-        NET.send({ type = "hb", mode = m, player = (m == "detail") and target or nil })
+        NET.send({ type = "hb", mode = m, player = (m == "detail") and target or nil, t = tMs })
     elseif S.cfg.localNodeId or S.probe.state == "pending" then
-        NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
+        if NET.lastRx == 0 or (now() - NET.lastRx) > 8.0 then
+            NET.serverId = nil
+            NET.broadcastLocal({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = tMs })
+        else
+            NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = tMs })
+        end
     end
 end
 
@@ -269,6 +288,7 @@ end
 
 local function lockNow()
     if not S.cfg.pin or not S.cfg.cloudActivated then return end
+    SFX.play("lock")
     closeCurrentApp()
     S.pinMode, S.pinInput = "boot", ""
     S.pinMsg, S.pinMsgCol = tr("pin_locked_m"), colors.yellow
@@ -583,7 +603,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v10.13.2 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v11.0 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -840,15 +860,27 @@ local function renderDesktop()
         b.setTextColor(colors.white)
         b.write(UI.clip(tostring(S.cfg.cloudUser or "?"), w - 4 - UI.ulen(tr("set_cloud_acc")) - badgeRes))
 
+        local _, _, sigLv, rttMs = NET.sigInfo()
         b.setCursorPos(4, 16)
         if isLocal then
-            b.setTextColor(sigOk and colors.lime or colors.yellow)
-            b.write(UI.clip(tr("set_node_stat") .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or ""), w - 5))
+            local rttTxt = ""
+            if sigOk and rttMs then rttTxt = string.format("%dms", rttMs)
+            elseif not sigOk then rttTxt = tr("loc_reconn") end
+            local rw = UI.ulen(rttTxt)
+            local srvTxt = tr("set_node_stat") .. tostring(S.auth.serverName or S.cfg.localServerName or "OK") .. (S.auth.isMaster and " [M]" or "")
+            b.setTextColor(sigOk and colors.lime or colors.orange)
+            b.write(UI.clip(srvTxt, math.max(4, w - 5 - (rw > 0 and (rw + 1) or 0))))
+            if rw > 0 then
+                b.setCursorPos(w - rw, 16)
+                b.setTextColor((not sigOk) and colors.orange or (sigLv >= 3 and colors.cyan or colors.yellow))
+                b.write(rttTxt)
+            end
         else
             b.setTextColor(colors.cyan)
             b.write(UI.clip(tr("set_node_stat") .. tr("loc_cloud_mode"), w - 5))
         end
         b.setBackgroundColor(colors.black)
+        UI.addHit(2, w - 1 - badgeRes, 15, 16, "sys_open_node_card", nil)
     end
 
     -- 第 17 行：仅在有弹窗提示或排序模式下显示，平时保持清爽留白
@@ -887,7 +919,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v10.13.2", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.0.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -939,6 +971,7 @@ local function submitDigit(d)
     local maxLen = isOtp(S.pinMode) and 8 or 6
     if #S.pinInput >= maxLen then return end
     S.pinInput = S.pinInput .. d
+    SFX.play("pin", tonumber(d) or 0)
     if #S.pinInput < maxLen then return end
 
     local code, m = S.pinInput, S.pinMode
@@ -947,8 +980,9 @@ local function submitDigit(d)
     if m == "boot" then
         if code == S.cfg.pin then
             S.pinMode = nil
+            SFX.play("unlock")
             if not S.cfg.localPrompted then startLocalProbe(false) else syncMode() end
-        else S.pinMsg, S.pinMsgCol = tr("pin_wrong"), colors.red end
+        else SFX.play("error") S.pinMsg, S.pinMsgCol = tr("pin_wrong"), colors.red end
     elseif m == "app" then
         if code == S.cfg.pin then
             local t = S.pendingApp
@@ -978,8 +1012,10 @@ local function submitDigit(d)
             NET.send({ type = "req_otp", purpose = "owner" })
         else S.pinMsg, S.pinMsgCol = tr("pin_wrong"), colors.red end
     elseif isOtp(m) then
+        local purp = otpPurpose(m)
         S.pinMsg, S.pinMsgCol = tr("otp_verifying"), colors.yellow
-        NET.send({ type = "verify_otp", purpose = otpPurpose(m), code = code })
+        S.otpPending = { purpose = purp, code = code, sentAt = now(), retries = 0 }
+        NET.send({ type = "verify_otp", purpose = purp, code = code })
     elseif m == "chg_new" then
         S.tempNewPin, S.pinMode = code, "chg_cfm"
         S.pinMsg, S.pinMsgCol = tr("pin_cfm"), colors.yellow
@@ -1075,6 +1111,11 @@ local function handlePacket(sid, p)
         return
     end
 
+    if t == "hb_ack" then
+        local rtt = tonumber(p.t) and (os.epoch("utc") - tonumber(p.t)) or nil
+        NET.markRx(sid, rtt)
+        return
+    end
     NET.markRx(sid)
     if t == "node_revoked" then
         S.auth.status = "rejected"
@@ -1115,7 +1156,9 @@ local function handlePacket(sid, p)
         end
         return
     elseif t == "otp_res" then
+        S.otpPending = nil
         if p.ok then
+            SFX.play("ok")
             S.pinInput = ""
             if p.purpose == "owner" then
                 S.pinMode, S.ownerMode, S.ownerInput = nil, "change", ""
@@ -1141,6 +1184,7 @@ local function handlePacket(sid, p)
                 end
             end
         else
+            SFX.play("error")
             S.pinInput = ""
             S.pinMsg, S.pinMsgCol = p.msg or "", colors.red
         end
@@ -1184,16 +1228,32 @@ local function nextCloudField()
     S.cld.focus = order[1]
 end
 
-local function handleClick(x, y)
-    local hb = UI.hitTest(x, y)
+local function playReleaseSfx(kind)
+    if type(kind) ~= "string" then SFX.play("tap") return end
+    if kind == "sys_pin_d" or kind == "sys_lock_now" or kind == "set_cycle_theme" or kind == "set_cycle_sfx" or kind == "set_lock" then
+        return -- 这些动作自带专属音效，避免重复叠加
+    elseif kind == "sys_open_app" or kind == "sys_open_node_card" then
+        SFX.play("open")
+    elseif kind == "sys_go_home" or kind:find("back") or kind:find("cancel") then
+        SFX.play("back")
+    elseif kind:find("prev") or kind:find("next") or kind:find("_tab") or kind:find("_cat") or kind:find("_mkt") or kind:find("_flt") then
+        SFX.play("page")
+    else
+        SFX.play("tap")
+    end
+end
+
+local function executeHit(hb)
     if not hb then return false end
     local k, v = hb.kind, hb.val
+    playReleaseSfx(k)
 
     -- 系统与通用按钮
     if k == "sys_lock_now" then lockNow() return true
     elseif k == "sys_go_home" then goHome() return true
     elseif k == "sys_crash_reload" then AM.reloadAll() goHome() return true
     elseif k == "sys_open_app" then openApp(v) return true
+    elseif k == "sys_open_node_card" then openApp("setting", { openView = "node" }) return true
     elseif k == "sys_desk_prev" then S.deskPage = math.max(1, S.deskPage - 1) return true
     elseif k == "sys_desk_next" then S.deskPage = S.deskPage + 1 return true
     elseif k == "sys_sort_enter" then S.deskEdit, S.deskEditSel = true, nil return true
@@ -1325,6 +1385,8 @@ local function initContext()
     ctx.auth = S.auth
     ctx.desktopInfo = S.desktopInfo
     ctx.ui = UI
+    ctx.sfx = SFX
+    ctx.playSfx = function(kind, arg) SFX.play(kind, arg) end
     ctx.net = NET
     ctx.nbt = NBT
     ctx.apps = AM
@@ -1341,7 +1403,7 @@ local function initContext()
     ctx.lockNow = lockNow
     ctx.syncMode = syncMode
     ctx.redraw = render
-    ctx.toast = function(msg) S.deskMsg, S.deskMsgUntil = msg, now() + 3.5 end
+    ctx.toast = function(msg) S.deskMsg, S.deskMsgUntil = msg, now() + 3.5 SFX.play("toast") end
     ctx.setClipboard = function(txt) S.clipboard = tostring(txt or "") end
     ctx.getClipboard = function() return S.clipboard or "" end
     ctx.startLocalProbe = startLocalProbe
@@ -1360,13 +1422,34 @@ local function initContext()
     end
 end
 
+local function renderBootSplash()
+    local b, w, h = UI.beginFrame()
+    local cy = math.max(5, math.floor(h / 2) - 2)
+    local bw = math.min(24, w - 2)
+    local bx = math.floor((w - bw) / 2) + 1
+    UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
+    b.setBackgroundColor(colors.gray)
+    b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.0 Aurora", bw - 3))
+    b.setBackgroundColor(colors.black)
+    UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
+    b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
+    UI.endFrame()
+end
+
 function K.boot()
     UI.init()
     loadCfg()
     UI.applyTheme(S.cfg.theme)
-    NET.ensureModem()
+    SFX.setMode(S.cfg.sfxMode or "normal")
+    SFX.refresh()
+    renderBootSplash()
+    SFX.play("boot")
+
+    NET.ensureModem(true)
     initContext()
     AM.reloadAll()
+    sleep(0.32)
 
     if not S.setupLang and S.cfg.cloudActivated then
         if S.cfg.pin then
@@ -1375,18 +1458,21 @@ function K.boot()
             startLocalProbe(false)
         end
         if S.cfg.localNodeId and NET.hasModem then
-            NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail })
+            NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = os.epoch("utc") })
         end
     end
     render()
 
     local uiTimer = os.startTimer(0.5)
-    local hbTimer = os.startTimer(3)
+    local hbTimer = os.startTimer(2.5)
 
     while true do
         local ev, p1, p2, p3, p4 = os.pullEvent()
         if ev == "peripheral" or ev == "peripheral_detach" then
-            NET.ensureModem()
+            NET.invalidateModem()
+            NET.ensureModem(true)
+            SFX.invalidate()
+            SFX.refresh()
         elseif ev == "http_success" or ev == "http_failure" then
             if UPD.handleHttpEvent(ctx, ev, p1, p2) then
                 render()
@@ -1443,7 +1529,37 @@ function K.boot()
                 end
             end
         elseif ev == "mouse_click" then
-            if handleClick(p2, p3) then render() end
+            if p1 == 1 then
+                local hb = UI.hitTest(p2, p3)
+                if hb then
+                    UI.setPressed(hb, true)
+                    SFX.play("press_down")
+                    render()
+                elseif UI.pressed then
+                    UI.clearPressed()
+                    render()
+                end
+            end
+        elseif ev == "mouse_drag" then
+            if p1 == 1 and UI.pressed then
+                local inside = UI.pointInHit(UI.pressed.hb, p2, p3)
+                if inside ~= UI.pressed.active then
+                    UI.pressed.active = inside
+                    render()
+                end
+            end
+        elseif ev == "mouse_up" then
+            if p1 == 1 and UI.pressed then
+                local pr = UI.pressed
+                UI.clearPressed()
+                local inside = UI.pointInHit(pr.hb, p2, p3)
+                if inside or pr.active then
+                    executeHit(pr.hb)
+                else
+                    SFX.play("cancel")
+                end
+                render()
+            end
         elseif ev == "char" then
             if not S.setupLang and not S.cfg.cloudActivated then
                 local f = S.cld.focus
@@ -1491,6 +1607,7 @@ function K.boot()
                 end
             end
         elseif ev == "key" then
+            if UI.pressed then UI.clearPressed() end
             if not S.setupLang and not S.cfg.cloudActivated then
                 local f = S.cld.focus
                 if p1 == keys.backspace and #S.cld[f] > 0 then S.cld[f] = S.cld[f]:sub(1, -2) render()
@@ -1550,14 +1667,33 @@ function K.boot()
                 end
             end
         elseif ev == "timer" then
-            if p1 == uiTimer then
-                NET.ensureModem()
+            if SFX.handleTimer(p1) then
+                -- 非阻塞多音阶旋律步进，无需重绘屏幕
+            elseif p1 == uiTimer then
+                local needDraw = false
+                if UI.pressed and (now() - UI.pressed.at) > 1.8 then
+                    UI.clearPressed()
+                    needDraw = true
+                end
+                -- 验证码核验自动重试（防丢包卡超时）
+                if S.otpPending and isOtp(S.pinMode) then
+                    local el = now() - S.otpPending.sentAt
+                    if el >= 2.5 and S.otpPending.retries < 2 then
+                        S.otpPending.retries = S.otpPending.retries + 1
+                        S.otpPending.sentAt = now()
+                        NET.broadcastLocal({ type = "verify_otp", purpose = S.otpPending.purpose, code = S.otpPending.code })
+                    elseif el >= 7.5 then
+                        S.otpPending = nil
+                        SFX.play("error")
+                        S.pinMsg, S.pinMsgCol = tr("loc_reconn"), colors.red
+                        needDraw = true
+                    end
+                end
                 UPD.tick(ctx)
                 if S.cfg.cloudActivated and S.pinMode == nil then
                     for _, app in ipairs(AM.list) do
                         if type(app.onBgTick) == "function" then pcall(app.onBgTick, ctx) end
                     end
-                    -- 每 60 秒检查是否有好友邀请未注册闪聊的本账号下载并注册闪聊
                     if NET.httpEnabled() and type(S.cfg.cloudToken) == "string" and S.cfg.cloudToken ~= "" and (now() - S.invLastCheck) >= 15 then
                         S.invLastCheck = now()
                         pcall(http.request, DEFAULT_API .. "/flashchat/invites", nil, { Authorization = "Bearer " .. S.cfg.cloudToken })
@@ -1568,12 +1704,18 @@ function K.boot()
                     S.cfg.localPrompted = true
                     saveCfg()
                     S.deskMsg, S.deskMsgUntil = tr("loc_notfound"), now() + 3.0
+                    needDraw = true
                 end
-                render()
+                -- 智能按需重绘：仅在倒计时/探测/弹窗过期/桌面或本地实时页时刷新，静态界面零多余重绘
+                if needDraw or S.probe.state == "scanning" or isOtp(S.pinMode) or (S.cld.cdUntil > now())
+                   or (S.deskMsg ~= nil) or (not S.activeAppId) or (S.auth.status == "active" and S.activeAppId ~= "snake") then
+                    if S.deskMsg and now() > S.deskMsgUntil then S.deskMsg = nil end
+                    render()
+                end
                 uiTimer = os.startTimer(S.probe.state == "scanning" and 0.3 or 1.0)
             elseif p1 == hbTimer then
                 heartbeat()
-                hbTimer = os.startTimer(4)
+                hbTimer = os.startTimer(3)
             elseif S.activeAppId and not S.appCrash and not S.setupLang and S.cfg.cloudActivated and S.pinMode == nil and S.ownerMode == nil and S.probe.state == nil then
                 local app = AM.get(S.activeAppId)
                 if app and type(app.onTimer) == "function" then

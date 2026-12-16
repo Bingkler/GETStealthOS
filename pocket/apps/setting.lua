@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS App: 系统设置 v10.13 (/apps/setting.lua)
+-- Stealth OS App: 系统设置 v11.0 (/apps/setting.lua)
 -- 含：应用锁、三语菜单、云端账号与本地节点、云端数据备份（天气/汇率/股市/备忘录）、系统更新
 -- ==========================================
 
@@ -114,6 +114,7 @@ local function runCloudBackup(ctx)
             end
         end
         st.bkLoaded = true
+        if ctx.playSfx then ctx.playSfx("ok") end
         st.status = { ok = true, msg = ctx.tr("bk_up_ok", savedCnt) }
     else
         st.status = { ok = false, msg = tostring(res) }
@@ -153,6 +154,7 @@ local function runCloudRestore(ctx)
     -- 重载其他应用以立刻生效已恢复的本地数据文件（无需重启）
     ctx.apps.reloadAll("setting")
     st.bkLoaded = true
+    if ctx.playSfx then ctx.playSfx("ok") end
     st.status = { ok = true, msg = ctx.tr("bk_dn_ok", restored) }
 end
 
@@ -299,7 +301,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "10.13.2"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.0.0"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -384,9 +386,12 @@ local function renderMain(ctx)
     ui.btn(2, 14, ui.center(ctx.tr(hasOsUpd and "set_upd_new_btn" or "set_upd_btn"), w - 2),
         hasOsUpd and colors.lime or colors.blue, hasOsUpd and colors.black or colors.white, "set_open_upd", nil)
 
+    local curSfx = ctx.cfg.sfxMode or "normal"
+    local sfxCol = (curSfx == "off") and colors.gray or ((curSfx == "soft") and colors.cyan or colors.lime)
+    local sfxFg  = (curSfx == "off") and colors.lightGray or colors.black
     local bw = math.floor((w - 3) / 2)
     ui.btn(2,      16, ui.center(ctx.tr("set_chg_pin"), bw), colors.orange, colors.black, "set_chg_pin", nil)
-    ui.btn(3 + bw, 16, ui.center(ctx.tr("open"),        bw), colors.gray,   colors.white, "set_unlock_all", nil)
+    ui.btn(3 + bw, 16, ui.center(ctx.tr("set_sfx_s", ctx.tr("sfx_" .. curSfx)), w - 2 - bw - 1), sfxCol, sfxFg, "set_cycle_sfx", nil)
 
     if st.status.msg ~= "" then
         local fb = {}
@@ -423,7 +428,7 @@ end
 
 return {
     id = "setting",
-    version = "10.13.2",
+    version = "11.0.0",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
@@ -436,7 +441,8 @@ return {
     serverMode = function() return "desktop", nil end,
     setFeedback = function(ok, msg) st.status = { ok = ok, msg = msg or "" } end,
     onOpen = function(ctx, launchData)
-        st.view = (type(launchData) == "table" and launchData.openView == "update") and "update" or "main"
+        local ov = (type(launchData) == "table" and launchData.openView) or nil
+        st.view = (ov == "update" or ov == "node") and ov or "main"
         st.cfmLogoutUntil = 0
         st.cfmRestoreUntil = 0
         st.otaBusy = false
@@ -461,7 +467,16 @@ return {
             ctx.cfg.theme = nxt
             ctx.ui.applyTheme(nxt)
             ctx.saveCfg()
+            if ctx.playSfx then ctx.playSfx("theme") end
             st.status = { ok = true, msg = ctx.tr("thm_switched", ctx.tr("thm_" .. nxt)) }
+            return true
+        elseif k == "set_cycle_sfx" then
+            local nxt = ctx.sfx and ctx.sfx.nextMode(ctx.cfg.sfxMode or "normal") or "normal"
+            ctx.cfg.sfxMode = nxt
+            if ctx.sfx then ctx.sfx.setMode(nxt) end
+            ctx.saveCfg()
+            if nxt ~= "off" and ctx.playSfx then ctx.playSfx("ok") end
+            st.status = { ok = true, msg = ctx.tr("sfx_switched", ctx.tr("sfx_" .. nxt)) }
             return true
         elseif k == "set_open_node" then st.view = "node" st.cfmLogoutUntil = 0 st.status = { ok = true, msg = "" } return true
         elseif k == "set_open_bk" then
@@ -499,6 +514,7 @@ return {
         elseif k == "set_lock" then
             ctx.cfg.locks[v] = not (ctx.cfg.locks[v] == true)
             ctx.saveCfg()
+            if ctx.playSfx then ctx.playSfx(ctx.cfg.locks[v] and "toggle_off" or "toggle_on") end
             st.status = { ok = true, msg = ctx.tr("app_" .. v) .. " -> " .. ctx.tr(ctx.cfg.locks[v] and "lock" or "open") }
             return true
         elseif k == "set_unlock_all" then

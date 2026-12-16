@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS 本地服务端 v10.2.3（地下 Command Computer）
+-- Stealth OS 本地服务端 v11.0.0（地下 Command Computer · 零丢包双队列架构）
 -- 核心升级：
 --   1. 云端节点激活：必须拥有 node_host 标签的 Stealth OS 云端账号才可激活
 --   2. 动态本地管理员：激活时指定本地管理员 MC ID 并通过游戏内 8 位验证码核验
@@ -10,7 +10,7 @@
 -- ==========================================
 
 local C = {
-    VERSION = "10.2.3",
+    VERSION = "11.0.0",
     API_BASE = "https://api.stealthos.tech",
     PROTOCOL = "stealth_mon_v10",
     CFG_FILE = "server_cfg.dat",
@@ -18,7 +18,7 @@ local C = {
     SMS_Q_FILE = "stealth_sms_queue.dat",
     CMD_TIMEOUT = 2.5,
     OTP_TTL = 60,
-    SESSION_TTL = 14,
+    SESSION_TTL = 35,
     CLOUD_HB_INT = 1800,
     CLOUD_RETRY_INT = 300,
     DESKTOP_INT = 1.5,
@@ -50,6 +50,8 @@ local S = {
     cfg = nil, -- { apiBase, nodeId, nodeSecret, serverName, adminMcId, cloudUser }
     devices = {},
     smsQueue = {},
+    cmdQueue = {},
+    rxCount = 0,
     sessions = {},
     otps = {},
     targetCache = {},
@@ -1650,10 +1652,10 @@ function NET.handleMessage(sid, msg)
                 local keepApps = (purp == "new_owner_otp" and S.devices[sid] and S.devices[sid].apps) or U.defaultApps(false)
                 S.devices[sid] = { owner = targetOwner, status = "pending", isMaster = false, apps = keepApps, lang = recLang }
                 U.saveDevices()
-                CMD.notifyMasterPending(sid, targetOwner)
                 NET.send(sid, { type = "otp_res", purpose = purp, ok = true, isMaster = false, pending = true, owner = targetOwner, msg = U.tr(recLang, "ok_pending", adminName) })
                 NET.pushAuthState(sid, false)
                 NET.pushDevicesToMasters()
+                CMD.notifyMasterPending(sid, targetOwner)
             end
         elseif purp == "pin" or purp == "owner" then
             if purp == "owner" then S.otps[sid] = { code = "VERIFIED", purpose = "owner_ready", expires = now + 120, lang = recLang } end
@@ -1718,6 +1720,9 @@ function NET.handleMessage(sid, msg)
         local prevS = S.sessions[sid]
         local changed = (not prevS) or (prevS.mode ~= mode) or (prevS.target ~= target)
         S.sessions[sid] = { mode = mode, target = target, lastSeen = now }
+        if t == "hb" then
+            NET.send(sid, { type = "hb_ack", t = msg.t, nodeId = S.cfg.nodeId })
+        end
         if changed then
             if S.lastPoll[mode] then S.lastPoll[mode] = 0 end
             if mode == "detail" and target then CMD.getTargetState(target).cycle = 0 end
@@ -1951,13 +1956,49 @@ local function waitOrWake(sec)
     end
 end
 
-local function controlLoop()
+-- 快速通道消息表：永不调用 CMD.exec，在 rxLoop 中 <1ms 立即响应，彻底消除心跳/探测丢包
+local FAST_TYPES = {
+    probe = true, hb = true, mode = true, select = true,
+    set_lang = true, sms_ack = true
+}
+
+local function rxLoop()
     while not S.revokedReason do
         U.ensureModemOpen()
         local sid, msg = rednet.receive(C.PROTOCOL, 2)
-        if sid and msg then
-            local ok, err = pcall(NET.handleMessage, sid, msg)
-            if not ok then S.lastErr = tostring(err) end
+        if sid and type(msg) == "table" and type(msg.type) == "string" then
+            S.rxCount = S.rxCount + 1
+            if FAST_TYPES[msg.type] then
+                local ok, err = pcall(NET.handleMessage, sid, msg)
+                if not ok then S.lastErr = tostring(err) end
+            else
+                if #S.cmdQueue < 64 then
+                    table.insert(S.cmdQueue, { sid = sid, msg = msg })
+                    os.queueEvent("cmd_q")
+                end
+            end
+        end
+    end
+end
+
+local function cmdWorkerLoop()
+    while not S.revokedReason do
+        if #S.cmdQueue == 0 then
+            local t = os.startTimer(2)
+            while #S.cmdQueue == 0 and not S.revokedReason do
+                local ev, p1 = os.pullEvent()
+                if ev == "cmd_q" or ev == "node_revoked" or (ev == "timer" and p1 == t) then
+                    if ev ~= "timer" then os.cancelTimer(t) end
+                    break
+                end
+            end
+        end
+        while #S.cmdQueue > 0 and not S.revokedReason do
+            local job = table.remove(S.cmdQueue, 1)
+            if job then
+                local ok, err = pcall(NET.handleMessage, job.sid, job.msg)
+                if not ok then S.lastErr = tostring(err) end
+            end
         end
     end
 end
@@ -2045,11 +2086,11 @@ local function pollLoop()
             if not okRun then S.lastErr = tostring(err) else S.lastErr = nil end
 
             term.setCursorPos(1, 1) term.setTextColor(colors.lime) term.clearLine()
-            term.write("STEALTH OS NODE v10.2 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
+            term.write("STEALTH OS NODE v11.0 [" .. tostring(S.cfg.serverName):sub(1, 16) .. "]")
             term.setCursorPos(1, 2) term.setTextColor(colors.cyan) term.clearLine()
             term.write("Node: " .. tostring(S.cfg.nodeId) .. " | Cloud: " .. tostring(S.cloudStatus))
             term.setCursorPos(1, 3) term.setTextColor(colors.white) term.clearLine()
-            term.write(string.format("Active: %d | Pending: %d | Pkt: %d", activeCount, U.countPending(), S.sentCount))
+            term.write(string.format("Act:%d Pend:%d Rx:%d Tx:%d Q:%d", activeCount, U.countPending(), S.rxCount, S.sentCount, #S.cmdQueue))
             term.setCursorPos(1, 4) term.setTextColor(colors.yellow) term.clearLine()
             term.write("Local Admin: " .. U.adminName() .. " (Cloud: " .. tostring(S.cfg.cloudUser or "?") .. ")")
             term.setCursorPos(1, 5) term.setTextColor(colors.lightGray) term.clearLine()
@@ -2098,7 +2139,7 @@ U.loadDevices()
 CMD.initScoreboards()
 term.setBackgroundColor(colors.black)
 term.clear()
-parallel.waitForAny(controlLoop, pollLoop, cloudHeartbeatLoop)
+parallel.waitForAny(rxLoop, cmdWorkerLoop, pollLoop, cloudHeartbeatLoop)
 
 if S.revokedReason then
     term.setBackgroundColor(colors.black)

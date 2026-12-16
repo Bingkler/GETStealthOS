@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v10.13.2 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- Stealth OS v11.0.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
 -- 特性：
 --   1. 非阻塞后台定时检查云端商店与系统版本清单
 --   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/pocket.json)，1 次请求拉完所有文件；
@@ -7,7 +7,7 @@
 -- ==========================================
 
 local UPD = {
-    OS_VERSION   = "10.13.2",
+    OS_VERSION   = "11.0.0",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
     MANIFEST_URL = "https://get.stealthos.tech/manifest/pocket.json",
     BUNDLE_URL   = "https://get.stealthos.tech/bundle/pocket.json",
