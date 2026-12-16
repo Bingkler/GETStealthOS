@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.1.0 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.1.1 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -18,6 +18,9 @@ local UI = {
     mon = nil,
     monSide = nil,
     displayPref = "auto",
+    scalePref = "auto", -- "auto" | 1.0 | 1.5 | 2.0 | 2.5
+    curScale = 1.0,
+    SCALES = { "auto", 1.0, 1.5, 2.0, 2.5 },
     isTablet = (DEV.type == "tablet"),
     hitboxes = {},
     ucharMode = "byte_nil",
@@ -138,27 +141,56 @@ local function drawHostMirrorNotice()
     term.write("Type here for keyboard input!")
     term.setCursorPos(2, 9)
     term.setTextColor(colors.lightGray)
-    term.write("Press [F2] to toggle Built-in / Monitor.")
+    term.write("Scale: " .. tostring(UI.curScale) .. "x | [F2] Display | [F3] Scale")
 end
 
-function UI.setupDisplay(pref)
+function UI.nextScale(cur)
+    for i, s in ipairs(UI.SCALES) do
+        if s == cur then return UI.SCALES[(i % #UI.SCALES) + 1] end
+    end
+    return "auto"
+end
+
+function UI.setupDisplay(pref, scalePref)
     if pref == "auto" or pref == "builtin" then UI.displayPref = pref end
+    if scalePref ~= nil then UI.scalePref = scalePref end
     local mon, side = nil, nil
     if DEV.type == "tablet" and UI.displayPref ~= "builtin" then
         mon, side = findColorMonitor()
     end
     if mon then
-        pcall(mon.setTextScale, 1.0)
-        local mw, mh = mon.getSize()
-        if mw < 46 or mh < 19 then
-            pcall(mon.setTextScale, 0.5)
+        local chosenScale = 1.0
+        local mw, mh = 40, 20
+        if type(UI.scalePref) == "number" and UI.scalePref >= 0.5 and UI.scalePref <= 5.0 then
+            chosenScale = UI.scalePref
+            pcall(mon.setTextScale, chosenScale)
             mw, mh = mon.getSize()
+        else
+            -- 自动选择“字体最大、按键最容易点到”且保证分辨率 >= 38x20 的最优缩放倍数
+            -- 例：8x6 最大屏自动选用 2.0x (~41x20)，7x5 自动选用 1.5x (~47x22)，彻底告别细条小按钮！
+            local found = false
+            for _, sc in ipairs({ 3.0, 2.5, 2.0, 1.5, 1.0, 0.5 }) do
+                pcall(mon.setTextScale, sc)
+                local tw, th = mon.getSize()
+                if tw >= 38 and th >= 20 then
+                    chosenScale, mw, mh = sc, tw, th
+                    found = true
+                    break
+                end
+            end
+            if not found then
+                chosenScale = 0.5
+                pcall(mon.setTextScale, 0.5)
+                mw, mh = mon.getSize()
+            end
         end
+        UI.curScale = chosenScale
         UI.mon = mon
         UI.monSide = side
         UI.parent = mon
         UI.w, UI.h = mw, mh
     else
+        UI.curScale = 1.0
         UI.mon = nil
         UI.monSide = nil
         UI.parent = term.current()
@@ -233,9 +265,9 @@ function UI.detectCharMode()
     UI.ucharMode = "byte_nil"
 end
 
-function UI.init(displayPref)
+function UI.init(displayPref, scalePref)
     UI.detectCharMode()
-    UI.setupDisplay(displayPref or "auto")
+    UI.setupDisplay(displayPref or "auto", scalePref or "auto")
 end
 
 function UI.uchars(str)
@@ -445,6 +477,31 @@ function UI.btn(x, y, lbl, bg, fg, kind, val)
     b.write(lbl)
     b.setBackgroundColor(colors.black)
     UI.addHit(x, x2, y, y, kind, val)
+end
+
+
+-- 粗大触控块按钮（2~3 行高，专为平板大屏轻松点击打造，自带完整矩形按压反馈）
+function UI.bigBtn(x, y, bw, bh, lbl, bg, fg, kind, val)
+    bh = math.max(1, bh or 3)
+    local b = UI.buf
+    local x2, y2 = x + bw - 1, y + bh - 1
+    local pressed = UI.isPressedRect(x, x2, y, y2, kind)
+    local drawBg, drawFg = bg, fg
+    if pressed then
+        UI.pressed.customPainted = true
+        drawBg = (bg == colors.white) and colors.yellow or colors.white
+        drawFg = colors.black
+    end
+    local midY = y + math.floor((bh - 1) / 2)
+    local blank = string.rep(" ", math.max(0, bw))
+    for r = y, y2 do
+        b.setCursorPos(x, r)
+        b.setBackgroundColor(drawBg)
+        b.setTextColor(drawFg)
+        b.write(r == midY and UI.center(lbl, bw) or blank)
+    end
+    b.setBackgroundColor(colors.black)
+    UI.addHit(x, x2, y, y2, kind, val)
 end
 
 function UI.card(x, y, w, h, accentCol, bgCol)

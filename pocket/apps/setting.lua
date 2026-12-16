@@ -228,7 +228,12 @@ local function renderNodeMenu(ctx)
     end
     if isTab then
         local isMon = (ctx.ui.monSide ~= nil)
-        ui.btn(2, y, ui.center(ctx.tr(isMon and "tab_disp_mon" or "tab_disp_pc"), cardW), colors.blue, colors.white, "tab_toggle_disp", nil)
+        local scPref = ctx.cfg.scalePref or "auto"
+        local scTxt = (scPref == "auto") and ctx.tr("tab_scale_auto") or (tostring(scPref) .. "x")
+        local bwL = math.floor((cardW - 1) / 2)
+        local bwR = cardW - bwL - 1
+        ui.btn(2,           y, ui.center(ctx.tr(isMon and "tab_disp_mon" or "tab_disp_pc"), bwL), colors.blue,   colors.white, "tab_toggle_disp", nil)
+        ui.btn(2 + bwL + 1, y, ui.center(ctx.tr("tab_scale_lbl", scTxt), bwR),                    colors.purple, colors.white, "tab_cycle_scale", nil)
         y = y + 2
     end
 
@@ -316,7 +321,7 @@ local function renderUpdateMenu(ctx)
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(4, 2) b.setTextColor(colors.white)
-    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.1.0"), cardW - 3))
+    b.write(ui.clip(ctx.tr("upd_cur_os") .. tostring(upd and upd.OS_VERSION or "11.1.1"), cardW - 3))
 
     b.setCursorPos(4, 3) b.setTextColor(hasOs and colors.yellow or colors.lime)
     local latestTxt = hasOs and ctx.tr("upd_os_avail", upd.osUpdate.version) or ctx.tr("upd_os_latest")
@@ -443,7 +448,7 @@ end
 
 return {
     id = "setting",
-    version = "11.1.0",
+    version = "11.1.1",
     author = "StealthOS",
     description = function(ctx) return ctx.tr("desc_setting") end,
     order = 50,
@@ -541,6 +546,7 @@ return {
         elseif k == "set_chg_owner" then ctx.startChangeOwner() return true
         elseif k == "node_scan" then ctx.startLocalProbe(true) return true
         elseif k == "tab_toggle_disp" then if ctx.toggleDisplay then ctx.toggleDisplay() end return true
+        elseif k == "tab_cycle_scale" then if ctx.cycleScale then ctx.cycleScale() end return true
         elseif k == "node_unbind" then
             ctx.unbindLocal()
             st.status = { ok = true, msg = ctx.tr("set_unbound_ok") }

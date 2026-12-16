@@ -47,7 +47,8 @@ local S = {
         tabletBound = false,
         pairedPocketCid = nil,
         pairedOwner = nil,
-        displayPref = "auto"
+        displayPref = "auto",
+        scalePref = "auto"
     },
     -- 本地服务端节点授权状态（独立于云端系统激活，可为 none / unregistered / pending / active / rejected）
     auth = {
@@ -157,6 +158,7 @@ local function loadCfg()
                     S.cfg.pairedPocketCid = t.pairedPocketCid
                     S.cfg.pairedOwner = t.pairedOwner
                     if t.displayPref == "auto" or t.displayPref == "builtin" then S.cfg.displayPref = t.displayPref end
+                    if t.scalePref == "auto" or (type(t.scalePref) == "number" and t.scalePref >= 0.5 and t.scalePref <= 5.0) then S.cfg.scalePref = t.scalePref end
                 else
                     saveCfg()
                 end
@@ -361,6 +363,7 @@ local function logoutCloud()
     S.deskEdit, S.deskEditSel = false, nil
     S.cld.pass, S.cld.pass2, S.cld.code, S.cld.msg = "", "", "", ""
     S.cld.tab, S.cld.focus = "login", "acc"
+    if DEV.type == "tablet" then startTablet2FA() end
 end
 
 -- ================= [阶段 1：云端账号激活逻辑与绘制] =================
@@ -454,15 +457,16 @@ local function startTablet2FA()
     end
     local base = NET.cleanBaseUrl(S.cfg.cloudUrl)
     if base == "" then base = DEFAULT_API end
+    -- 平板免输入账号密码：直接无鉴权申请 6 位绑定请求码，由手机端【2FA验证器】注入云端账号！
     local ok, _, res = NET.httpPostJson(base .. "/device/tablet/init", {
         tablet_cid = os.getComputerID(),
         label = "Tablet #" .. tostring(os.getComputerID())
-    }, { Authorization = "Bearer " .. tostring(S.cfg.cloudToken or "") })
+    })
     S.t2fa.busy = false
     if ok and type(res) == "table" and res.challenge_code then
         S.t2fa.challenge = tostring(res.challenge_code)
         S.t2fa.expires = now() + (tonumber(res.ttl) or 300)
-        S.t2fa.msg, S.t2fa.msgCol = "", colors.lightGray
+        S.t2fa.msg, S.t2fa.msgCol = tr("tab_2fa_hint"), colors.lightGray
     else
         S.t2fa.msg, S.t2fa.msgCol = tostring(res), colors.red
     end
@@ -480,15 +484,21 @@ local function submitTablet2FA()
         challenge_code = S.t2fa.challenge,
         confirm_code = S.t2fa.input,
         tablet_cid = os.getComputerID()
-    }, { Authorization = "Bearer " .. tostring(S.cfg.cloudToken or "") })
+    })
     S.t2fa.busy = false
-    if ok and type(res) == "table" and res.ok then
+    if ok and type(res) == "table" and res.ok and res.token then
+        -- 自动继承手机端已登录的 Stealth OS 云端账号，全程免打账号密码！
+        S.cfg.cloudActivated = true
+        S.cfg.cloudToken = res.token
+        S.cfg.cloudUser = (res.user and res.user.username) or "User"
+        S.cfg.cloudEmail = (res.user and res.user.email) or ""
+        S.cfg.cloudTags = (res.user and type(res.user.tags) == "table") and res.user.tags or {}
         S.cfg.tabletBound = true
         S.cfg.pairedPocketCid = tonumber(res.paired_pocket_cid)
         S.cfg.pairedOwner = tostring(res.paired_owner or "")
         saveCfg()
         SFX.play("unlock")
-        S.deskMsg, S.deskMsgUntil = tr("tab_2fa_ok", S.cfg.pairedPocketCid or 0), now() + 4.0
+        S.deskMsg, S.deskMsgUntil = tr("tab_2fa_ok", S.cfg.pairedPocketCid or 0), now() + 4.5
         if not S.cfg.pin then
             S.pinMode, S.pinInput, S.tempNewPin = "set1", "", nil
             S.pinMsg, S.pinMsgCol = tr("pin_set1"), colors.cyan
@@ -506,23 +516,26 @@ local function renderTablet2FA()
     local b, w, h = UI.buf, UI.w, UI.h
     UI.header(ctx, tr("tab_2fa_hdr"), colors.blue, colors.white, false)
 
-    local bw = math.min(44, w - 2)
+    local bw = math.min(46, w - 2)
     local bx = math.floor((w - bw) / 2) + 1
+    local tall = (h >= 22)
 
+    -- Step 1: 顶部平板请求码大卡片
     b.setCursorPos(bx, 2) b.setTextColor(colors.cyan) b.write(UI.clip(tr("tab_2fa_step1"), bw))
 
     UI.card(bx, 3, bw, 3, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     local cDisp = S.t2fa.challenge and (S.t2fa.challenge:sub(1, 3) .. "   " .. S.t2fa.challenge:sub(4, 6)) or "... ..."
     local rem = S.t2fa.challenge and math.max(0, math.ceil(S.t2fa.expires - now())) or 0
-    local regLbl = " " .. tr("tab_2fa_regen") .. " "
-    b.setCursorPos(bx + 2, 4) b.setTextColor(colors.yellow) b.write(UI.center(cDisp, bw - 3 - UI.ulen(regLbl)))
-    UI.btn(bx + bw - UI.ulen(regLbl), 4, regLbl, colors.blue, colors.white, "t2fa_regen", nil)
+    local regW = math.max(10, UI.ulen(tr("tab_2fa_regen")) + 4)
+    b.setCursorPos(bx + 2, 4) b.setTextColor(colors.yellow) b.write(UI.center(cDisp, bw - 3 - regW))
+    UI.bigBtn(bx + bw - regW, 3, regW, 3, tr("tab_2fa_regen"), colors.blue, colors.white, "t2fa_regen", nil)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, 5) b.setTextColor(colors.lightGray)
-    b.write(UI.clip(tostring(S.cfg.cloudUser or "?") .. " · " .. tostring(rem) .. "s", bw - 3))
+    b.write(UI.center(string.format("TAB #%d · %ds", os.getComputerID(), rem), bw - 3 - regW))
     b.setBackgroundColor(colors.black)
 
+    -- Step 2: 输入手机 2FA APP 生成的 6 位生效码
     b.setCursorPos(bx, 7) b.setTextColor(colors.yellow) b.write(UI.clip(tr("tab_2fa_step2"), bw))
     UI.card(bx, 8, bw, 2, colors.lime, colors.gray)
     local slots = {}
@@ -532,37 +545,63 @@ local function renderTablet2FA()
     end
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, 9) b.setTextColor(#S.t2fa.input == 6 and colors.lime or colors.yellow)
-    b.write(UI.center(table.concat(slots, ""), bw - 3))
+    b.write(UI.center(table.concat(slots, " "), bw - 3))
     b.setBackgroundColor(colors.black)
 
+    -- 超大 2 行高触控数字小键盘（2行x6列，零键盘轻松点按！）
     local pad = {
-        { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" }, { "4", "d", "4" }, { "5", "d", "5" }, { "C", "clr", nil } },
-        { { "6", "d", "6" }, { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" }, { "0", "d", "0" }, { "<-", "del", nil } }
+        { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" } },
+        { { "4", "d", "4" }, { "5", "d", "5" }, { "6", "d", "6" } },
+        { { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" } },
+        { { tr("clr"), "clr", nil }, { "0", "d", "0" }, { "<-", "del", nil } }
     }
-    local kw = math.max(3, math.floor((bw - 5) / 6))
-    local totW = kw * 6 + 5
-    local sx = math.floor((w - totW) / 2) + 1
-    for rIdx, row in ipairs(pad) do
-        local ky = 11 + (rIdx - 1) * 2
-        for cIdx, kItem in ipairs(row) do
-            local kx = sx + (cIdx - 1) * (kw + 1)
-            local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
-            local fg = (bg == colors.orange) and colors.black or colors.white
-            UI.btn(kx, ky, UI.center(kItem[1], kw), bg, fg, "t2fa_" .. kItem[2], kItem[3])
+    if DEV.type == "tablet" and w >= 36 then
+        local bw = math.min(36, w - 4)
+        local kw = math.floor((bw - 4) / 3)
+        local totW = kw * 3 + 4
+        local sx = math.floor((w - totW) / 2) + 1
+        local kh = (h >= 22) and 2 or 1
+        local stepY = kh + 1
+        local startY = otp and 7 or 7
+        for rIdx, row in ipairs(pad) do
+            local ky = startY + (rIdx - 1) * stepY
+            for cIdx, kItem in ipairs(row) do
+                local kx = sx + (cIdx - 1) * (kw + 2)
+                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
+                local fg = (bg == colors.orange) and colors.black or colors.white
+                UI.bigBtn(kx, ky, kw, kh, kItem[1], bg, fg, "sys_pin_" .. kItem[2], kItem[3])
+            end
+        end
+        local subY = startY + 4 * stepY
+        if otp and subY <= h - 2 then
+            UI.bigBtn(sx, subY, totW, math.min(2, h - subY - 1), tr("otp_resend"), colors.blue, colors.white, "sys_otp_resend", nil)
+        elseif S.pinMode == "set1" and subY <= h - 2 then
+            UI.btn(sx, math.min(h - 2, subY), UI.center(tr("tab_skip_pin"), totW), colors.brown, colors.lightGray, "tab_skip_pin", nil)
+        end
+    else
+        local kw = 5
+        local sx = math.floor((w - (kw * 3 + 4)) / 2) + 1
+        local startY = otp and 8 or 7
+        for rIdx, row in ipairs(pad) do
+            local ky = startY + (rIdx - 1) * 2
+            for cIdx, kItem in ipairs(row) do
+                local kx = sx + (cIdx - 1) * (kw + 2)
+                local bg = (kItem[2] == "clr") and colors.orange or ((kItem[2] == "del") and colors.red or colors.gray)
+                local fg = (bg == colors.orange) and colors.black or colors.white
+                UI.btn(kx, ky, UI.center(kItem[1], kw), bg, fg, "sys_pin_" .. kItem[2], kItem[3])
+            end
+        end
+        if otp then
+            UI.btn(sx, 16, UI.center(tr("otp_resend"), kw * 3 + 4), colors.blue, colors.white, "sys_otp_resend", nil)
         end
     end
 
-    UI.btn(bx, 15, UI.center(tr("tab_2fa_btn"), bw), (#S.t2fa.input == 6 and not S.t2fa.busy) and colors.lime or colors.gray,
-        (#S.t2fa.input == 6 and not S.t2fa.busy) and colors.black or colors.lightGray, "t2fa_submit", nil)
-
-    if S.t2fa.msg ~= "" then
-        b.setCursorPos(bx, 17) b.setTextColor(S.t2fa.msgCol or colors.red) b.write(UI.clip(S.t2fa.msg, bw))
-    end
-
     UI.footerBar(colors.gray)
-    UI.btn(1, h, " " .. tr("set_logout_cld") .. " ", colors.red, colors.white, "t2fa_logout", nil)
-    local tag = "TAB:#" .. tostring(os.getComputerID())
-    b.setCursorPos(w - #tag, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.cyan) b.write(tag)
+    local lgLbl = "  " .. tr("lang_cur") .. "  "
+    UI.btn(1, h, lgLbl, colors.orange, colors.black, "t2fa_lang", nil)
+    local scPref = S.cfg.scalePref or "auto"
+    local scLbl = " " .. tr("tab_scale_lbl", scPref == "auto" and tr("tab_scale_auto") or (tostring(scPref) .. "x")) .. " "
+    UI.btn(w - UI.ulen(scLbl) + 1, h, scLbl, colors.purple, colors.white, "sys_cycle_scale", nil)
     b.setBackgroundColor(colors.black)
 end
 
@@ -694,8 +733,15 @@ local function renderProbe()
         b.setCursorPos(2, 5) b.setTextColor(colors.cyan)   b.write(UI.clip(tr("loc_adm") .. tostring(nd.adminMcId or "?"), w - 2))
         b.setCursorPos(2, 7) b.setTextColor(colors.gray)   b.write(UI.clip("Node: " .. tostring(nd.nodeId or "?"), w - 2))
 
-        UI.btn(2, 10, UI.center(tr(DEV.type == "tablet" and "tab_loc_bind" or "loc_bind_btn"), w - 2), colors.lime, colors.black, "probe_bind", nil)
-        UI.btn(2, 13, UI.center(tr("loc_skip_btn"), w - 2), colors.gray, colors.white, "probe_skip", nil)
+        if DEV.type == "tablet" then
+            local bw = math.min(44, w - 4)
+            local bx = math.floor((w - bw) / 2) + 1
+            UI.bigBtn(bx, 9,  bw, 3, tr("tab_loc_bind"), colors.lime, colors.black, "probe_bind", nil)
+            UI.bigBtn(bx, 13, bw, 3, tr("loc_skip_btn"), colors.gray, colors.white, "probe_skip", nil)
+        else
+            UI.btn(2, 10, UI.center(tr("loc_bind_btn"), w - 2), colors.lime, colors.black, "probe_bind", nil)
+            UI.btn(2, 13, UI.center(tr("loc_skip_btn"), w - 2), colors.gray, colors.white, "probe_skip", nil)
+        end
     else
         local isRej = (ps == "rejected")
         UI.header(ctx, tr(isRej and "wait_rev" or "wait_app"), isRej and colors.red or colors.orange, isRej and colors.white or colors.black, true)
@@ -730,10 +776,20 @@ local function renderLangSetup()
     b.setCursorPos(4, 4) b.setTextColor(colors.lightGray) b.write(UI.clip("Select Language / 选择语言", w - 5))
     b.setBackgroundColor(colors.black)
 
-    local bw = w - 4
-    for i, lg in ipairs(LANG.LIST) do
-        local y = 7 + (i - 1) * 3
-        UI.btn(3, y, UI.center(lg.name, bw), lg.col, colors.black, "sys_pick_lang", lg.id)
+    local bw = math.min(40, w - 4)
+    local bx = math.floor((w - bw) / 2) + 1
+    if DEV.type == "tablet" and h >= 20 then
+        local bh = (h >= 22) and 3 or 2
+        local step = bh + 1
+        for i, lg in ipairs(LANG.LIST) do
+            local y = 6 + (i - 1) * step
+            UI.bigBtn(bx, y, bw, bh, lg.name, lg.col, colors.black, "sys_pick_lang", lg.id)
+        end
+    else
+        for i, lg in ipairs(LANG.LIST) do
+            local y = 7 + (i - 1) * 3
+            UI.btn(bx, y, UI.center(lg.name, bw), lg.col, colors.black, "sys_pick_lang", lg.id)
+        end
     end
     if w >= 34 then
         b.setCursorPos(1, 16) b.setTextColor(colors.cyan)
@@ -1017,14 +1073,14 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.1.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.1.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
 end
 
 local function renderDesktop()
-    if DEV.type == "tablet" and UI.w >= 44 then
+    if DEV.type == "tablet" and UI.w >= 36 then
         renderTabletDesktop()
         return
     end
@@ -1225,7 +1281,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.1.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.1.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1246,8 +1302,8 @@ end
 local function render()
     UI.beginFrame()
     if S.setupLang then renderLangSetup()
+    elseif DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then renderTablet2FA()
     elseif not S.cfg.cloudActivated then renderCloudAuth()
-    elseif DEV.type == "tablet" and not S.cfg.tabletBound then renderTablet2FA()
     elseif S.pinMode ~= nil then renderPin()
     elseif S.ownerMode ~= nil then renderOwnerSetup()
     elseif S.probe.state ~= nil then renderProbe()
@@ -1604,7 +1660,9 @@ local function executeHit(hb)
     elseif k == "sys_pick_lang" then
         S.cfg.lang, S.cfg.langSet, S.setupLang = v, true, false
         saveCfg()
-        if S.cfg.cloudActivated and S.cfg.pin then
+        if DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
+            startTablet2FA()
+        elseif S.cfg.cloudActivated and S.cfg.pin then
             S.pinMode, S.pinMsg, S.pinMsgCol = "boot", tr("pin_enter"), colors.lime
         end
         return true
@@ -1686,7 +1744,13 @@ local function executeHit(hb)
     elseif k == "t2fa_del" then if #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) end return true
     elseif k == "t2fa_regen" then startTablet2FA() return true
     elseif k == "t2fa_submit" then submitTablet2FA() return true
+    elseif k == "t2fa_lang" then S.setupLang = true return true
     elseif k == "t2fa_logout" then logoutCloud() return true
+    elseif k == "sys_cycle_scale" then if ctx.cycleScale then ctx.cycleScale() end return true
+    elseif k == "tab_skip_pin" and DEV.type == "tablet" then
+        S.pinMode, S.pinInput, S.tempNewPin = nil, "", nil
+        if not S.cfg.localPrompted then startLocalProbe(false) else syncMode() end
+        return true
     elseif k == "sys_pin_d" then submitDigit(v) return true
     elseif k == "sys_pin_clr" then S.pinInput = "" return true
     elseif k == "sys_pin_del" then if #S.pinInput > 0 then S.pinInput = S.pinInput:sub(1, -2) end return true
@@ -1727,7 +1791,13 @@ local function initContext()
         if DEV.type ~= "tablet" then return end
         S.cfg.displayPref = (S.cfg.displayPref == "builtin") and "auto" or "builtin"
         saveCfg()
-        UI.setupDisplay(S.cfg.displayPref)
+        UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
+    end
+    ctx.cycleScale = function()
+        if DEV.type ~= "tablet" then return end
+        S.cfg.scalePref = UI.nextScale(S.cfg.scalePref or "auto")
+        saveCfg()
+        UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
     end
     ctx.playSfx = function(kind, arg) SFX.play(kind, arg) end
     ctx.net = NET
@@ -1773,7 +1843,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.1 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
@@ -1782,7 +1852,7 @@ end
 
 function K.boot()
     loadCfg()
-    UI.init(S.cfg.displayPref)
+    UI.init(S.cfg.displayPref, S.cfg.scalePref)
     UI.applyTheme(S.cfg.theme)
     SFX.setMode(S.cfg.sfxMode or "normal")
     SFX.refresh()
@@ -1794,16 +1864,18 @@ function K.boot()
     AM.reloadAll()
     sleep(0.32)
 
-    if not S.setupLang and S.cfg.cloudActivated then
-        if DEV.type == "tablet" and not S.cfg.tabletBound then
+    if not S.setupLang then
+        if DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
             startTablet2FA()
-        elseif S.cfg.pin then
+        elseif S.cfg.cloudActivated then
+            if S.cfg.pin then
             S.pinMode, S.pinMsg, S.pinMsgCol = "boot", tr("pin_enter"), colors.lightGray
         elseif not S.cfg.localPrompted then
             startLocalProbe(false)
         end
-        if S.cfg.localNodeId and NET.hasModem then
-            NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = os.epoch("utc") })
+            if S.cfg.localNodeId and NET.hasModem then
+                NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = os.epoch("utc") })
+            end
         end
     end
     render()
@@ -1905,7 +1977,7 @@ function K.boot()
                 render()
             end
         elseif ev == "monitor_resize" and UI.monSide and p1 == UI.monSide then
-            UI.setupDisplay(S.cfg.displayPref)
+            UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref)
             render()
         elseif ev == "mouse_up" then
             if p1 == 1 and UI.pressed then
@@ -1920,7 +1992,9 @@ function K.boot()
                 render()
             end
         elseif ev == "char" then
-            if not S.setupLang and not S.cfg.cloudActivated then
+            if not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
+                if p1:match("^%d$") and #S.t2fa.input < 6 then S.t2fa.input = S.t2fa.input .. p1 SFX.play("pin", tonumber(p1) or 0) render() end
+            elseif not S.setupLang and not S.cfg.cloudActivated then
                 local f = S.cld.focus
                 local maxL = (f == "code") and 6 or 64
                 if (f == "code" and p1:match("^%d$")) or (f ~= "code" and p1:match("^[%g]$")) then
@@ -1969,8 +2043,12 @@ function K.boot()
             end
         elseif ev == "key" then
             if UI.pressed then UI.clearPressed() end
-            if DEV.type == "tablet" and p1 == keys.f2 then ctx.toggleDisplay() render() end
-            if not S.setupLang and not S.cfg.cloudActivated then
+            if DEV.type == "tablet" and p1 == keys.f2 then ctx.toggleDisplay() render()
+            elseif DEV.type == "tablet" and p1 == keys.f3 then ctx.cycleScale() render()
+            elseif not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
+                if p1 == keys.backspace and #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) render()
+                elseif p1 == keys.enter and #S.t2fa.input == 6 then submitTablet2FA() render() end
+            elseif not S.setupLang and not S.cfg.cloudActivated then
                 local f = S.cld.focus
                 if p1 == keys.backspace and #S.cld[f] > 0 then S.cld[f] = S.cld[f]:sub(1, -2) render()
                 elseif p1 == keys.tab then nextCloudField() render()
