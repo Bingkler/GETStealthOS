@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.1.3 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- Stealth OS v11.2.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
 -- 特性：
 --   1. 非阻塞后台定时检查云端商店与系统版本清单
 --   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/pocket.json)，1 次请求拉完所有文件；
@@ -9,7 +9,7 @@
 local DEV = require("sys.device")
 
 local UPD = {
-    OS_VERSION   = "11.1.3",
+    OS_VERSION   = "11.2.0",
     DEVICE_TYPE  = DEV.type or "pocket",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
     MANIFEST_URL = "https://get.stealthos.tech/manifest/" .. (DEV.type or "pocket") .. ".json",

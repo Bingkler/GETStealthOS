@@ -1,5 +1,5 @@
 {
-  "version": "11.1.3",
+  "version": "11.2.0",
   "target": "tablet",
   "files": [
     {
@@ -73,6 +73,10 @@
     {
       "path": "sys/updater.lua",
       "url": "/files/tablet/sys/updater.lua"
+    },
+    {
+      "path": "sys/vkb.lua",
+      "url": "/files/tablet/sys/vkb.lua"
     }
   ]
 }

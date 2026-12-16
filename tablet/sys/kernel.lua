@@ -13,6 +13,7 @@ local NET  = require("sys.net")
 local AM   = require("sys.app_manager")
 local UPD  = require("sys.updater")
 local SFX  = require("sys.sfx")
+local VKB  = require("sys.vkb")
 
 local K = {}
 
@@ -261,6 +262,8 @@ local function closeCurrentApp()
         local cur = AM.get(S.activeAppId)
         if cur and type(cur.onClose) == "function" then pcall(cur.onClose, ctx) end
     end
+    UI.setAppScale(nil)
+    VKB.hide()
     S.activeAppId = nil
     S.appCrash = nil
 end
@@ -789,7 +792,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v11.1 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v11.2 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -1084,7 +1087,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.1.3", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.2.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1292,7 +1295,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.1.3", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.2.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1335,6 +1338,7 @@ local function render()
     else
         renderDesktop()
     end
+    if DEV.type == "tablet" and VKB.isOpen() then VKB.render(ctx) end
     UI.endFrame()
 end
 
@@ -1628,8 +1632,94 @@ local function playReleaseSfx(kind)
     end
 end
 
+
+local function injectCharToCurrent(ch)
+    if type(ch) ~= "string" or #ch == 0 then return false end
+    if not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
+        if ch:match("^%d$") and #S.t2fa.input < 6 then
+            S.t2fa.input = S.t2fa.input .. ch
+            SFX.play("pin", tonumber(ch) or 0)
+            return true
+        end
+    elseif not S.setupLang and not S.cfg.cloudActivated then
+        local f = S.cld.focus
+        local maxL = (f == "code") and 6 or 64
+        if (f == "code" and ch:match("^%d$")) or (f ~= "code" and ch:match("^[%g]$")) then
+            if #S.cld[f] < maxL then S.cld[f] = S.cld[f] .. ch return true end
+        end
+    elseif S.ownerMode ~= nil then
+        if ch:match("^[%w_]$") and #S.ownerInput < 16 then S.ownerInput = S.ownerInput .. ch return true end
+    elseif S.pinMode ~= nil then
+        if ch:match("^%d$") then submitDigit(ch) return true end
+    elseif S.activeAppId and not S.appCrash then
+        local app = AM.get(S.activeAppId)
+        if app and type(app.onChar) == "function" then
+            local ok, chg = pcall(app.onChar, ctx, ch)
+            if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } return true end
+            return chg == true
+        end
+    end
+    return false
+end
+
+local function injectTextToCurrent(txt)
+    if type(txt) ~= "string" or #txt == 0 then return false end
+    if S.activeAppId and not S.appCrash then
+        local app = AM.get(S.activeAppId)
+        if app and type(app.onPaste) == "function" then
+            local ok, chg = pcall(app.onPaste, ctx, txt)
+            if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } return true end
+            return chg == true
+        end
+    end
+    local any = false
+    for _, ch in ipairs(UI.uchars(txt)) do
+        if injectCharToCurrent(ch) then any = true end
+    end
+    return any
+end
+
+local function injectKeyToCurrent(key)
+    if not key then return false end
+    if not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
+        if key == keys.backspace and #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) return true
+        elseif key == keys.enter and #S.t2fa.input == 6 then submitTablet2FA() return true end
+    elseif not S.setupLang and not S.cfg.cloudActivated then
+        local f = S.cld.focus
+        if key == keys.backspace and #S.cld[f] > 0 then S.cld[f] = S.cld[f]:sub(1, -2) return true
+        elseif key == keys.tab then nextCloudField() return true
+        elseif key == keys.enter then
+            local isLast = (S.cld.tab == "login" and f == "pass") or (S.cld.tab ~= "login" and f == "pass2")
+            if isLast then doCloudSubmit() else nextCloudField() end
+            return true
+        end
+    elseif S.ownerMode ~= nil then
+        if key == keys.backspace and #S.ownerInput > 0 then S.ownerInput = S.ownerInput:sub(1, -2) return true
+        elseif key == keys.enter then submitOwner() return true end
+    elseif S.pinMode ~= nil then
+        if key == keys.backspace and #S.pinInput > 0 then S.pinInput = S.pinInput:sub(1, -2) return true
+        elseif key == keys.escape then cancelPin() return true end
+    elseif S.activeAppId and not S.appCrash then
+        local app = AM.get(S.activeAppId)
+        if app and type(app.onKey) == "function" then
+            local ok, chg = pcall(app.onKey, ctx, key)
+            if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } return true end
+            return chg == true
+        end
+    end
+    return false
+end
+
 local function executeHit(hb)
     if not hb then return false end
+    local vHandled, vEv, vVal = VKB.handleHit(hb)
+    if vHandled then
+        SFX.play("tap")
+        if vEv == "char" then injectCharToCurrent(vVal)
+        elseif vEv == "paste" then injectTextToCurrent(vVal)
+        elseif vEv == "key" then injectKeyToCurrent(vVal) end
+        return true
+    end
     local k, v = hb.kind, hb.val
     playReleaseSfx(k)
 
@@ -1797,6 +1887,13 @@ local function initContext()
     ctx.device = DEV
     ctx.ui = UI
     ctx.sfx = SFX
+    ctx.vkb = VKB
+    ctx.openVkb = function() if DEV.type == "tablet" then VKB.show() end end
+    ctx.closeVkb = function() VKB.hide() end
+    ctx.toggleVkb = function() if DEV.type == "tablet" then VKB.toggle() end end
+    ctx.setAppScale = function(sc) UI.setAppScale(sc) end
+    ctx.injectText = injectTextToCurrent
+    ctx.injectKey = injectKeyToCurrent
     ctx.getActiveApp = function() return S.activeAppId or "desktop" end
     ctx.toggleDisplay = function()
         if DEV.type ~= "tablet" then return end
@@ -1854,7 +1951,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.1.3 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.2 Aurora", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
@@ -1933,13 +2030,23 @@ function K.boot()
             if p3 == NET.PROTOCOL then
                 handlePacket(p1, p2)
                 render()
-            elseif type(p3) == "string" and S.activeAppId and not S.appCrash then
-                local app = AM.get(S.activeAppId)
-                if app and type(app.onProtoPacket) == "function" then
-                    local ok, chg = pcall(app.onProtoPacket, ctx, p3, p1, p2)
-                    if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
-                    elseif chg then render() end
+            elseif type(p3) == "string" then
+                local needR = false
+                if S.activeAppId and not S.appCrash then
+                    local app = AM.get(S.activeAppId)
+                    if app and type(app.onProtoPacket) == "function" then
+                        local ok, chg = pcall(app.onProtoPacket, ctx, p3, p1, p2)
+                        if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } needR = true
+                        elseif chg then needR = true end
+                    end
                 end
+                for _, bgApp in ipairs(AM.list) do
+                    if type(bgApp.onBgProtoPacket) == "function" then
+                        local ok, chg = pcall(bgApp.onBgProtoPacket, ctx, p3, p1, p2)
+                        if ok and chg then needR = true end
+                    end
+                end
+                if needR then render() end
             end
         elseif ev == "modem_message" then
             local sid, pkt, proto = NET.unwrapProtoMessage(p1, p2, p3, p4)
@@ -1947,13 +2054,23 @@ function K.boot()
                 if proto == NET.PROTOCOL then
                     handlePacket(sid, pkt)
                     render()
-                elseif S.activeAppId and not S.appCrash then
-                    local app = AM.get(S.activeAppId)
-                    if app and type(app.onProtoPacket) == "function" then
-                        local ok, chg = pcall(app.onProtoPacket, ctx, proto, sid, pkt)
-                        if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
-                        elseif chg then render() end
+                else
+                    local needR = false
+                    if S.activeAppId and not S.appCrash then
+                        local app = AM.get(S.activeAppId)
+                        if app and type(app.onProtoPacket) == "function" then
+                            local ok, chg = pcall(app.onProtoPacket, ctx, proto, sid, pkt)
+                            if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } needR = true
+                            elseif chg then needR = true end
+                        end
                     end
+                    for _, bgApp in ipairs(AM.list) do
+                        if type(bgApp.onBgProtoPacket) == "function" then
+                            local ok, chg = pcall(bgApp.onBgProtoPacket, ctx, proto, sid, pkt)
+                            if ok and chg then needR = true end
+                        end
+                    end
+                    if needR then render() end
                 end
             end
         elseif ev == "mouse_click" then
@@ -2166,7 +2283,7 @@ function K.boot()
                     if S.deskMsg and now() > S.deskMsgUntil then S.deskMsg = nil end
                     render()
                 end
-                uiTimer = os.startTimer(S.probe.state == "scanning" and 0.3 or 1.0)
+                uiTimer = os.startTimer(S.probe.state == "scanning" and 0.3 or (DEV.type == "tablet" and 0.5 or 1.0))
             elseif p1 == hbTimer then
                 heartbeat()
                 hbTimer = os.startTimer(3)

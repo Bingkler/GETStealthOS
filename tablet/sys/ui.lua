@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.1.1 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.2.0 UI 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
@@ -20,6 +20,7 @@ local UI = {
     displayPref = "auto",
     scalePref = "auto", -- "auto" | 1.0 | 1.5 | 2.0 | 2.5
     curScale = 1.0,
+    appScaleOverride = nil,
     SCALES = { "auto", 1.0, 1.5, 2.0, 2.5 },
     isTablet = (DEV.type == "tablet"),
     hitboxes = {},
@@ -161,7 +162,12 @@ function UI.setupDisplay(pref, scalePref)
     if mon then
         local chosenScale = 1.0
         local mw, mh = 40, 20
-        if type(UI.scalePref) == "number" and UI.scalePref >= 0.5 and UI.scalePref <= 5.0 then
+        local forced = UI.appScaleOverride
+        if type(forced) == "number" and forced >= 0.5 and forced <= 5.0 then
+            chosenScale = forced
+            pcall(mon.setTextScale, chosenScale)
+            mw, mh = mon.getSize()
+        elseif type(UI.scalePref) == "number" and UI.scalePref >= 0.5 and UI.scalePref <= 5.0 then
             chosenScale = UI.scalePref
             pcall(mon.setTextScale, chosenScale)
             mw, mh = mon.getSize()
@@ -263,6 +269,15 @@ function UI.detectCharMode()
         end
     end
     UI.ucharMode = "byte_nil"
+end
+
+
+function UI.setAppScale(sc)
+    if sc == UI.appScaleOverride then return end
+    UI.appScaleOverride = (type(sc) == "number" and sc >= 0.5 and sc <= 5.0) and sc or nil
+    if DEV.type == "tablet" and UI.monSide then
+        UI.setupDisplay(UI.displayPref, UI.scalePref)
+    end
 end
 
 function UI.init(displayPref, scalePref)
@@ -539,16 +554,28 @@ function UI.header(ctx, title, bg, fg, showLock)
     local lw = UI.ulen(lockLbl)
     local canLock = showLock and (ctx.cfg.pin ~= nil) and (ctx.cfg.cloudActivated == true)
     local muted = (ctx.cfg and ctx.cfg.sfxMode == "off")
-    local res = (canLock and (lw + 3) or 3) + (muted and 2 or 0)
+    local showVkb = (DEV.type == "tablet" and w >= 34 and ctx.vkb ~= nil)
+    local kbLbl = showVkb and ((ctx.cfg.lang == "en") and " KB " or " 键盘 ") or ""
+    local kbw = showVkb and UI.ulen(kbLbl) or 0
+    local res = (canLock and (lw + 3) or 3) + (muted and 2 or 0) + (showVkb and (kbw + 2) or 0)
 
     b.setCursorPos(1, 1) b.write(UI.clip(title, w - res))
 
     local sx = canLock and (w - lw - 1) or (w - 1)
+    if showVkb then
+        local kbOn = ctx.vkb.isOpen()
+        local kbx = sx - kbw - (muted and 3 or 1)
+        if kbx > 6 then
+            UI.btn(kbx, 1, kbLbl, kbOn and colors.yellow or colors.brown, kbOn and colors.black or colors.white, "vkb_toggle", nil)
+        end
+    end
     if muted and sx > 4 then
         b.setCursorPos(sx - 2, 1)
+        b.setBackgroundColor(bg)
         b.setTextColor((bg == colors.gray or bg == colors.black) and colors.lightGray or fg)
         b.write("×")
     end
+    b.setBackgroundColor(bg)
 
     b.setCursorPos(sx, 1)
     if ctx.auth.status == "active" then

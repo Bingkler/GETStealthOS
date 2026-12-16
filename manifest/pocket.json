@@ -1,5 +1,5 @@
 {
-  "version": "11.1.3",
+  "version": "11.2.0",
   "target": "pocket",
   "files": [
     {
@@ -73,6 +73,10 @@
     {
       "path": "sys/updater.lua",
       "url": "/files/pocket/sys/updater.lua"
+    },
+    {
+      "path": "sys/vkb.lua",
+      "url": "/files/pocket/sys/vkb.lua"
     }
   ]
 }
