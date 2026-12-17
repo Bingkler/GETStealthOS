@@ -17,6 +17,7 @@ local NET = {
     rttMs = nil,
     missedHb = 0,
     hasModem = false,
+    openModemCount = 0,
     modemDirty = true,
     rawMode = false,
     modem = nil,
@@ -78,21 +79,24 @@ function NET.invalidateModem()
     NET.modemDirty = true
 end
 
+local LOCAL_MODEM_SIDES = { "top", "bottom", "left", "right", "front", "back" }
+
 function NET.openAllModems()
-    local opened = false
-    for _, name in ipairs(peripheral.getNames()) do
+    local cnt = 0
+    local seen = {}
+    local function tryOpenSide(name)
+        if seen[name] or not peripheral.isPresent(name) then return end
         local isM = (peripheral.hasType and peripheral.hasType(name, "modem")) or (peripheral.getType(name) == "modem")
-        if isM then
-            if rednet.isOpen(name) then
-                opened = true
-            else
-                local ok = pcall(rednet.open, name)
-                if ok and rednet.isOpen(name) then opened = true end
-            end
-        end
+        if not isM then return end
+        seen[name] = true
+        if not rednet.isOpen(name) then pcall(rednet.open, name) end
+        if rednet.isOpen(name) then cnt = cnt + 1 end
     end
-    if NET.ensureModem() then opened = true end
-    return opened
+    for _, side in ipairs(LOCAL_MODEM_SIDES) do tryOpenSide(side) end
+    for _, name in ipairs(peripheral.getNames()) do tryOpenSide(name) end
+    local wOk = NET.ensureModem()
+    NET.openModemCount = cnt
+    return (cnt > 0) or wOk
 end
 
 function NET.ensureModem(forceRescan)
