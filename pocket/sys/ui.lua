@@ -1,9 +1,9 @@
 -- ==========================================
--- Stealth OS v11.4.1 UI 渲染引擎 (QuadWall 2x2 + 4x3 Cinema 主屏让权/收回) ("Aurora Tactile")
+-- Stealth OS v11.4.2 UI 渲染引擎 (QuadWall 2x2 + 4x3 Cinema 主屏让权/收回) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
 --   2. 全系统按钮/磁贴/列表行【按压反馈引擎】
---   3. v11.4.1 新增 suspendDisplay() / resumeDisplay() 与 cinemaActive 保护锁：
+--   3. v11.4.2 新增 suspendDisplay() / resumeDisplay() 与 cinemaActive 保护锁：
 --      - 共享主屏模式 (1+11) 放映影院或 4x3 PPT 时，平板优雅让出外接主屏、自动将控制 HUD
 --        退回主控电脑自带终端，绝不与渲染节点争抢屏幕或覆盖调色板；退出后秒速收回并重绘桌面
 --      - 独立控屏模式 (12+1) 放映时，cinemaActive 锁定防止误熄黑同网线上的 12 块影院屏
@@ -230,7 +230,7 @@ local function drawHostMirrorNotice()
     term.setTextColor(colors.cyan)
     term.clear()
     term.setCursorPos(2, 2)
-    term.write("STEALTH OS TABLET v11.4.1")
+    term.write("STEALTH OS TABLET v11.4.2")
     term.setCursorPos(2, 4)
     term.setTextColor(colors.lime)
     term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
