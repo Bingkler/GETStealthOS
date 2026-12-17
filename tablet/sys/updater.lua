@@ -1,15 +1,15 @@
 -- ==========================================
--- Stealth OS v11.4.0 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
+-- Stealth OS v11.4.1 自动检查更新与系统 OTA 引擎 (/sys/updater.lua)
 -- 特性：
 --   1. 非阻塞后台定时检查云端商店与系统版本清单
---   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/<device>.json)，1 次请求拉完所有文件；
+--   2. 一键 OTA 升级优先走单请求打包通道 (/bundle/pocket.json)，1 次请求拉完所有文件；
 --      自动降级为逐文件下载 + 3 次自动重试 + 复用已拉取清单缓存，彻底解决多文件丢包与误报 JSON 错误
 -- ==========================================
 
 local DEV = require("sys.device")
 
 local UPD = {
-    OS_VERSION   = "11.4.0",
+    OS_VERSION   = "11.4.1",
     DEVICE_TYPE  = DEV.type or "pocket",
     STORE_URL    = "https://api.stealthos.tech/store/index.json",
     MANIFEST_URL = "https://get.stealthos.tech/manifest/" .. (DEV.type or "pocket") .. ".json",
@@ -19,7 +19,7 @@ local UPD = {
     appUpdates     = {},  -- [id] = { id, oldVer, newVer, item }
     appUpdateCount = 0,
     cloudApps      = nil,
-    osUpdate       = nil, -- nil 或 { version = "11.x.x", files = {...} }
+    osUpdate       = nil, -- nil 或 { version = "10.x.x", files = {...} }
 
     checking       = false,
     pendingUrls    = {},
@@ -48,6 +48,7 @@ function UPD.meetsMinOs(minVer)
     if type(minVer) ~= "string" or minVer == "" then return true end
     return UPD.cmpVer(UPD.OS_VERSION, minVer) >= 0
 end
+
 
 function UPD.checkAppCompat(item)
     if type(item) ~= "table" then return true, "ok", nil, nil end
@@ -266,31 +267,51 @@ function UPD.checkNowSync(ctx)
 end
 
 local function validateAndWrite(downloaded, onStep)
+    local needBytes, oldBytes = 0, 0
     for _, d in ipairs(downloaded) do
+        needBytes = needBytes + #d.body
+        if fs.exists(d.path) and not fs.isDir(d.path) then
+            oldBytes = oldBytes + (fs.getSize(d.path) or 0)
+        end
         if d.path:match("%.lua$") then
-            local fn, cerr = load(d.body, d.path)
+            local fn, cerr = load(d.body, d.path, "t", _ENV)
             if not fn then
                 return false, "Syntax: " .. d.path .. " (" .. tostring(cerr):sub(1, 18) .. ")"
             end
         end
     end
+    local freeBytes = fs.getFreeSpace and fs.getFreeSpace("/") or 9999999
+    if type(freeBytes) == "number" and (freeBytes + oldBytes) < (needBytes + 4096) then
+        local shortKb = math.ceil((needBytes + 4096 - freeBytes - oldBytes) / 1024)
+        return false, string.format("Disk full! Free %dKB more", shortKb)
+    end
     if onStep then onStep("Writing " .. tostring(#downloaded) .. " files...") end
     for _, d in ipairs(downloaded) do
         local dir = fs.getDir(d.path)
         if dir and dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
-        local f = fs.open(d.path, "w")
-        if not f then return false, "Write fail: " .. d.path end
-        f.write(d.body)
-        f.close()
+        if fs.exists(d.path) and not fs.isDir(d.path) then
+            pcall(fs.delete, d.path)
+        end
+        local okW, errW = pcall(function()
+            local f = fs.open(d.path, "w")
+            if not f then error("open fail", 0) end
+            f.write(d.body)
+            f.close()
+        end)
+        if not okW then
+            return false, "Disk err(" .. d.path .. "): " .. tostring(errW):sub(1, 20)
+        end
     end
     return true, nil
 end
 
+-- 一键系统 OTA 升级（优先单请求打包通道 /bundle/pocket.json，自动降级为 3 次重试逐文件下载）
 function UPD.applyOsUpdate(ctx, onStep)
     if not ctx.net.httpEnabled() then
         return false, ctx.tr("st_no_http")
     end
 
+    -- 通道 1：单请求打包下载（1 次 HTTP 请求下载全部 16 个文件，彻底避免多请求中途断连）
     if onStep then onStep("Downloading OS bundle...") end
     local bok, _, bdata = getJsonRetry(ctx, UPD.BUNDLE_URL, 2)
     if bok and type(bdata) == "table" and bdata.ok and type(bdata.files) == "table" and #bdata.files > 0 then
@@ -311,6 +332,7 @@ function UPD.applyOsUpdate(ctx, onStep)
         end
     end
 
+    -- 通道 2：回退至 manifest + 逐文件 3 次重试下载（优先复拉清单，失败时复用已缓存的 UPD.osUpdate）
     if onStep then onStep("Fetching manifest...") end
     local ok, code, manifest = getJsonRetry(ctx, UPD.MANIFEST_URL, 3)
     if not ok or type(manifest) ~= "table" or type(manifest.files) ~= "table" then

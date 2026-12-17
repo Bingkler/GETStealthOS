@@ -1,5 +1,5 @@
 -- ==========================================
--- Stealth OS v11.4.0 核心内核 (Pocket + Tablet 生态统一内核) (Aurora Tactile + Cinema/Cluster)
+-- Stealth OS v11.4.1 核心内核 (Pocket + Tablet 生态统一内核) (Aurora Tactile + Cinema/Cluster)
 -- 升级：
 --   1. 支持 WebSocket (websocket_success/failure/message/closed) 与扬声器 (speaker_audio_empty)
 --      事件无阻塞透传至前台应用 (app.onEvent)，使 Stealth Cinema 原生集成进桌面事件循环
@@ -1075,7 +1075,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.4.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.4.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1278,7 +1278,7 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.4.0", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.4.1", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -2015,7 +2015,7 @@ local function initContext()
     ctx.enterWallMode = function(sc) return UI.enterWallMode(sc) end
     ctx.exitWallMode = function() UI.exitWallMode() end
     ctx.getWallConfig = function() return S.cfg.wall end
-    -- v11.4.0 影院与 4x3 集群扩展接口
+    -- v11.4.1 影院与 4x3 集群扩展接口
     ctx.suspendDisplay = function() UI.suspendDisplay() end
     ctx.resumeDisplay = function() UI.resumeDisplay() end
     ctx.isDisplaySuspended = function() return UI.suspended == true end
@@ -2087,7 +2087,7 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.4.0 Cinema", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.4.1 Cinema", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))

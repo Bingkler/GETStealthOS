@@ -31,7 +31,7 @@ function AM.reloadAll(keepId)
                 AM.byId[kept.id] = kept
                 table.insert(AM.list, kept)
             else
-            local fn, lerr = loadfile(full)
+            local fn, lerr = loadfile(full, "t", _ENV)
             if not fn then
                 table.insert(AM.errors, fname .. ": " .. tostring(lerr))
             else
@@ -187,12 +187,15 @@ function AM.installCode(id, codeStr)
         return false, "Empty app code"
     end
     -- 先编译预检，防止损坏代码写入 /apps/
-    local fn, cerr = load(codeStr, id .. ".lua")
+    local fn, cerr = load(codeStr, id .. ".lua", "t", _ENV)
     if not fn then
         return false, "Syntax: " .. tostring(cerr):sub(1, 24)
     end
     local ok, mod = pcall(fn)
-    if not ok or type(mod) ~= "table" or type(mod.id) ~= "string" then
+    if not ok then
+        return false, "Load: " .. tostring(mod):sub(1, 28)
+    end
+    if type(mod) ~= "table" or type(mod.id) ~= "string" then
         return false, "Bad app manifest"
     end
     if not fs.exists(AM.APPS_DIR) then fs.makeDir(AM.APPS_DIR) end
