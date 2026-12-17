@@ -1,8 +1,11 @@
 -- ==========================================
--- Stealth OS v11.1 核心内核 (Pocket + Tablet 生态统一内核) (Aurora Tactile) (Kernel)
--- 两段式激活：
---   阶段 1：云端账号激活（登录或邮箱验证码注册 api.stealthos.tech）+ 设置本机 6 位密码
---   阶段 2：本地节点探测（2 秒探测本地命令电脑；无调制器或无节点则自动跳过进纯云端模式）
+-- Stealth OS v11.4.0 核心内核 (Pocket + Tablet 生态统一内核) (Aurora Tactile + Cinema/Cluster)
+-- 升级：
+--   1. 支持 WebSocket (websocket_success/failure/message/closed) 与扬声器 (speaker_audio_empty)
+--      事件无阻塞透传至前台应用 (app.onEvent)，使 Stealth Cinema 原生集成进桌面事件循环
+--   2. 支持共享主屏让权/收回 (ctx.suspendDisplay / ctx.resumeDisplay) 与影院防误熄屏锁 (ctx.setCinemaActive)
+--   3. 支持显式锁定平板日常主屏外设名 (ctx.setPrimaryMonitorSide)，兼容 1+11 共享主屏与 12+1 独立控屏
+--   4. 支持播放期间向活跃应用透传全部屏幕触摸 (app.onMonitorTouch)
 -- ==========================================
 
 local DEV  = require("sys.device")
@@ -50,44 +53,40 @@ local S = {
         pairedOwner = nil,
         displayPref = "auto",
         scalePref = "auto",
+        primaryMonSide = nil,
         wall = nil
     },
-    -- 本地服务端节点授权状态（独立于云端系统激活，可为 none / unregistered / pending / active / rejected）
     auth = {
         status = "none", owner = nil, isMaster = false,
         nodeId = nil, serverName = nil, adminMcId = nil,
         apps = { player = false, world = false, rules = false, datapack = false, setting = true }
     },
-    -- 阶段 0：选语言
     setupLang = false,
     clipboard = "",
     pendingLaunch = nil,
     invLastCheck = 0,
-    -- 阶段 1：云端激活表单状态
     cld = {
-        tab = "login", -- "login" | "reg" | "reset"
-        focus = "acc", -- login: acc/pass | reg: user/email/code/pass/pass2 | reset: email/code/pass/pass2
+        tab = "login",
+        focus = "acc",
         acc = "", user = "", email = "", code = "", pass = "", pass2 = "",
         cdUntil = 0,
         msg = "", msgCol = colors.lightGray
     },
-    -- 阶段 2：本地节点探测与发现状态
     probe = {
-        state = nil, -- nil | "scanning" | "found" | "pending" | "rejected"
+        state = nil,
         deadline = 0,
         manual = false,
-        node = nil   -- { serverCid, nodeId, serverName, adminMcId }
+        node = nil
     },
-    -- 本地 MC ID 绑定与验证码/PIN 状态
-    ownerMode = nil, -- nil | "setup" | "change"
+    ownerMode = nil,
     ownerInput = "", ownerMsg = "", ownerMsgCol = colors.lightGray,
     playerChoices = {},
-    pinMode = nil,   -- nil | "boot" | "app" | "set1" | "set2" | "chg_old" | "chg_new" | "chg_cfm" | "own_pin" | "otp_reg" | "otp_owner" | "otp_new_own"
+    pinMode = nil,
     pinInput = "", pinMsg = "", pinMsgCol = colors.lightGray,
     otpExpires = 0, otpTarget = "",
-    otpPending = nil, -- { purpose, code, sentAt, retries }
+    otpPending = nil,
     t2fa = { challenge = nil, expires = 0, input = "", msg = "", msgCol = colors.lightGray, busy = false },
-    wallWiz = nil, -- { step = 1..5, picks = {}, msg = "", mons = {} }
+    wallWiz = nil,
     pendingApp = nil, tempNewPin = nil,
 
     activeAppId = nil,
@@ -100,8 +99,6 @@ local S = {
 }
 
 local ctx = {}
-
--- ================= [基础工具与配置迁移] =================
 
 local render, startTablet2FA
 local function now() return os.epoch("utc") / 1000 end
@@ -163,13 +160,13 @@ local function loadCfg()
                     S.cfg.pairedOwner = t.pairedOwner
                     if t.displayPref == "auto" or t.displayPref == "builtin" then S.cfg.displayPref = t.displayPref end
                     if t.scalePref == "auto" or (type(t.scalePref) == "number" and t.scalePref >= 0.5 and t.scalePref <= 5.0) then S.cfg.scalePref = t.scalePref end
+                    if type(t.primaryMonSide) == "string" and t.primaryMonSide ~= "" then S.cfg.primaryMonSide = t.primaryMonSide end
                     if type(t.wall) == "table" and t.wall.tl and t.wall.tr and t.wall.bl and t.wall.br then
                         S.cfg.wall = t.wall
                     end
                 else
                     saveCfg()
                 end
-                -- 若通过装机向导重新安装了系统并指定了主题，则立即同步继承
                 if fs.exists("stealth_install_theme.dat") then
                     local tf = fs.open("stealth_install_theme.dat", "r")
                     local tc = tf and (tf.readAll() or ""):match("^%s*(.-)%s*$") or nil
@@ -209,8 +206,6 @@ local function loadCfg()
     S.setupLang = true
 end
 
--- ================= [本地节点通信与两段式切换] =================
-
 local function desiredServerMode()
     if S.setupLang or not S.cfg.cloudActivated or S.auth.status ~= "active"
        or S.pinMode == "boot" or S.pinMode == "set1" or S.pinMode == "set2" then
@@ -246,7 +241,6 @@ local function heartbeat()
         if age > 8.0 then
             NET.missedHb = (NET.missedHb or 0) + 1
             if NET.missedHb >= 2 then
-                -- 自动重连机制：清理可能陈旧的 serverId 并重开调制器频段，广播重新握手
                 NET.serverId = nil
                 NET.broadcastLocal({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = tMs })
             end
@@ -268,6 +262,8 @@ local function closeCurrentApp()
         local cur = AM.get(S.activeAppId)
         if cur and type(cur.onClose) == "function" then pcall(cur.onClose, ctx) end
     end
+    UI.setCinemaActive(false)
+    if UI.suspended then UI.resumeDisplay() end
     if UI.wallActive then UI.exitWallMode() end
     UI.setAppScale(nil)
     VKB.hide()
@@ -376,8 +372,6 @@ local function logoutCloud()
     if DEV.type == "tablet" then startTablet2FA() end
 end
 
--- ================= [阶段 1：云端账号激活逻辑与绘制] =================
-
 local function drawField(x, y, fw, label, val, focused, masked, kind, keyName)
     local b = UI.buf
     b.setCursorPos(x, y) b.setTextColor(focused and colors.yellow or colors.lightGray)
@@ -427,7 +421,6 @@ local function renderCloudAuth()
         UI.btn(2, 14, UI.center(tr("cld_reg_btn"), w - 2), colors.lime, colors.black, "cld_submit", nil)
         msgY = 16
     else
-        -- 找回 / 重置密码页
         drawField(2, 4, w - 2, tr("cld_email"), S.cld.email, S.cld.focus == "email", false, "cld_focus", "email")
 
         local cd = math.max(0, math.ceil(S.cld.cdUntil - now()))
@@ -467,7 +460,6 @@ startTablet2FA = function()
     end
     local base = NET.cleanBaseUrl(S.cfg.cloudUrl)
     if base == "" then base = DEFAULT_API end
-    -- 平板免输入账号密码：直接无鉴权申请 6 位绑定请求码，由手机端【2FA验证器】注入云端账号！
     local ok, _, res = NET.httpPostJson(base .. "/device/tablet/init", {
         tablet_cid = os.getComputerID(),
         label = "Tablet #" .. tostring(os.getComputerID())
@@ -497,7 +489,6 @@ local function submitTablet2FA()
     })
     S.t2fa.busy = false
     if ok and type(res) == "table" and res.ok and res.token then
-        -- 自动继承手机端已登录的 Stealth OS 云端账号，全程免打账号密码！
         S.cfg.cloudActivated = true
         S.cfg.cloudToken = res.token
         S.cfg.cloudUser = (res.user and res.user.username) or "User"
@@ -530,7 +521,6 @@ local function renderTablet2FA()
     local bx = math.floor((w - bw) / 2) + 1
     local tall = (h >= 22)
 
-    -- Step 1: 顶部平板请求码卡片 (Rows 2..5)
     b.setCursorPos(bx, 2) b.setTextColor(colors.cyan) b.write(UI.clip(tr("tab_2fa_step1"), bw))
 
     UI.card(bx, 3, bw, 3, colors.cyan, colors.gray)
@@ -545,7 +535,6 @@ local function renderTablet2FA()
     b.write(UI.center(string.format("TAB #%d · %ds", os.getComputerID(), rem), bw - 3 - regW))
     b.setBackgroundColor(colors.black)
 
-    -- Step 2: 合并式 2 行高绿色卡片 (Rows 7..8，第 6 行为呼吸留白)
     UI.card(bx, 7, bw, 2, colors.lime, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, 7) b.setTextColor(colors.yellow)
@@ -559,7 +548,6 @@ local function renderTablet2FA()
     b.write(UI.center(table.concat(slots, " "), bw - 3))
     b.setBackgroundColor(colors.black)
 
-    -- 超大 2 行高触控数字小键盘 (Rows 10..11 与 13..14，中间 Row 12 留白防误触！)
     local pad = {
         { { "1", "d", "1" }, { "2", "d", "2" }, { "3", "d", "3" }, { "4", "d", "4" }, { "5", "d", "5" }, { "C",  "clr", nil } },
         { { "6", "d", "6" }, { "7", "d", "7" }, { "8", "d", "8" }, { "9", "d", "9" }, { "0", "d", "0" }, { "<-", "del", nil } }
@@ -580,7 +568,6 @@ local function renderTablet2FA()
         end
     end
 
-    -- 超大确认激活按钮 (Rows 16..17 或 16..18)
     local actY = 16
     local actH = tall and 3 or 2
     local ready = (#S.t2fa.input == 6 and not S.t2fa.busy)
@@ -683,7 +670,6 @@ local function doCloudSubmit()
             S.cld.msg, S.cld.msgCol = tostring(data), colors.red
         end
     else
-        -- reset password
         if S.cld.email == "" or S.cld.code == "" or S.cld.pass == "" or S.cld.pass2 == "" then
             S.cld.msg, S.cld.msgCol = tr("cld_need_all"), colors.red return
         end
@@ -710,8 +696,6 @@ local function doCloudSubmit()
         end
     end
 end
-
--- ================= [阶段 2：本地节点探测与审批界面] =================
 
 local function renderProbe()
     local b, w, h = UI.buf, UI.w, UI.h
@@ -758,11 +742,9 @@ local function renderProbe()
 
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("=== STEALTH OS v10 ===", w))
+    b.write(UI.center("=== STEALTH OS v11.4 ===", w))
     b.setBackgroundColor(colors.black)
 end
-
--- ================= [语言 / MC所有者 / 密码 / 桌面绘制] =================
 
 local function renderLangSetup()
     local b, w, h = UI.buf, UI.w, UI.h
@@ -799,7 +781,7 @@ local function renderLangSetup()
     end
     UI.footerBar(colors.gray)
     b.setCursorPos(1, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-    b.write(UI.center("Stealth OS v11.3 #" .. os.getComputerID(), w))
+    b.write(UI.center("Stealth OS v11.4 #" .. os.getComputerID(), w))
     b.setBackgroundColor(colors.black)
 end
 
@@ -940,7 +922,6 @@ local function renderPin()
         b.setBackgroundColor(colors.black)
     end
 end
-
 
 local function renderTabletDesktop()
     local b, w, h = UI.buf, UI.w, UI.h
@@ -1094,7 +1075,7 @@ local function renderTabletDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS TABLET v11.3.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS TABLET v11.4.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
@@ -1123,7 +1104,6 @@ local function renderDesktop()
     if S.deskPage > totPages then S.deskPage = totPages end
     if S.deskPage < 1 then S.deskPage = 1 end
 
-    -- 若编辑模式选中的 App 已被隐藏/卸载，自动清除选中
     local selIdx, selApp = nil, nil
     if edit and S.deskEditSel then
         for idx, a in ipairs(deskApps) do
@@ -1195,7 +1175,6 @@ local function renderDesktop()
             edit and "sys_sort_pick" or "sys_open_app", app.id)
     end
 
-    -- 第 15-16 行：编辑模式操作卡片 / 正常模式云端与节点状态卡片
     if edit then
         for r = 15, 16 do
             b.setCursorPos(2, r) b.setBackgroundColor(colors.orange) b.write(" ")
@@ -1266,14 +1245,12 @@ local function renderDesktop()
         UI.addHit(2, w - 1 - badgeRes, 15, 16, "sys_open_node_card", nil)
     end
 
-    -- 第 17 行：仅在有弹窗提示或排序模式下显示，平时保持清爽留白
     if S.deskMsg and now() <= S.deskMsgUntil then
         b.setCursorPos(1, 17) b.setTextColor(colors.yellow) b.write(UI.center(S.deskMsg, w))
     elseif edit then
         b.setCursorPos(1, 17) b.setTextColor(colors.orange) b.write(UI.center(tr("sort_tip"), w))
     end
 
-    -- 第 18 行：现代化圆点翻页指示器 (● ○ ○)
     if totPages > 1 then
         UI.btn(2, 18, " < ", S.deskPage > 1 and colors.lightBlue or colors.gray, S.deskPage > 1 and colors.black or colors.lightGray, "sys_desk_prev", nil)
         UI.btn(w - 3, 18, " > ", S.deskPage < totPages and colors.lightBlue or colors.gray, S.deskPage < totPages and colors.black or colors.lightGray, "sys_desk_next", nil)
@@ -1291,7 +1268,6 @@ local function renderDesktop()
         end
     end
 
-    -- 第 20 行：底栏
     UI.footerBar(colors.gray)
     if edit then
         local rl = " " .. tr("sort_reset") .. " "
@@ -1302,14 +1278,11 @@ local function renderDesktop()
         local sl = " " .. tr("desk_sort_btn") .. " "
         local sw = UI.ulen(sl)
         b.setCursorPos(2, h) b.setBackgroundColor(colors.gray) b.setTextColor(colors.lightGray)
-        b.write(UI.clip("STEALTH OS v11.3.1", w - sw - 2))
+        b.write(UI.clip("STEALTH OS v11.4.0", w - sw - 2))
         UI.btn(w - sw + 1, h, sl, colors.blue, colors.white, "sys_sort_enter", nil)
     end
     b.setBackgroundColor(colors.black)
 end
-
-
--- ================= [2x2 一机四屏拼接校准向导] =================
 
 local WALL_STEPS = { "tl", "tr", "bl", "br", "primary" }
 
@@ -1367,7 +1340,6 @@ local function paintWallWizardMonitors()
             end)
         end
     end
-    -- 在本机终端也同步显示当前进度与取消提示
     term.setBackgroundColor(colors.black)
     term.clear()
     term.setCursorPos(2, 2) term.setTextColor(colors.cyan)   term.write("STEALTH OS 2x2 WALL WIZARD")
@@ -1439,7 +1411,6 @@ local function handleWallWizardTouch(side)
         return
     end
 
-    -- 防止同一块屏幕重复绑定两个象限
     for _, q in ipairs({ "tl", "tr", "bl", "br" }) do
         if wz.picks[q] == side then
             SFX.play("error")
@@ -1501,8 +1472,6 @@ render = function()
     UI.endFrame()
 end
 
--- ================= [密码 / 本地节点回包处理] =================
-
 local function submitDigit(d)
     if not S.pinMode then return end
     local maxLen = isOtp(S.pinMode) and 8 or 6
@@ -1522,9 +1491,9 @@ local function submitDigit(d)
         else SFX.play("error") S.pinMsg, S.pinMsgCol = tr("pin_wrong"), colors.red end
     elseif m == "app" then
         if code == S.cfg.pin then
-            local t = S.pendingApp
-            S.pinMode, S.pendingApp = nil, nil
-            if t then enterAppDirect(t) end
+            local t, ld = S.pendingApp, S.pendingLaunch
+            S.pinMode, S.pendingApp, S.pendingLaunch = nil, nil, nil
+            if t then enterAppDirect(t, ld) end
         else S.pinMsg, S.pinMsgCol = tr("pin_wrong"), colors.red end
     elseif m == "set1" then
         S.tempNewPin, S.pinMode = code, "set2"
@@ -1583,7 +1552,7 @@ local function submitOwner()
 end
 
 local function cancelPin()
-    if S.pinMode == "app" then S.pinMode, S.pendingApp, S.pinInput = nil, nil, ""
+    if S.pinMode == "app" then S.pinMode, S.pendingApp, S.pendingLaunch, S.pinInput = nil, nil, nil, ""
     elseif S.pinMode == "otp_reg" then S.pinMode, S.pinInput, S.ownerMode = nil, "", "setup"
     elseif S.pinMode == "otp_new_own" then S.pinMode, S.pinInput, S.ownerMode = nil, "", "change"
     elseif S.pinMode ~= "boot" and S.pinMode ~= "set1" and S.pinMode ~= "set2" then
@@ -1760,8 +1729,6 @@ local function handlePacket(sid, p)
     end
 end
 
--- ================= [输入路由] =================
-
 local function nextCloudField()
     local order
     if S.cld.tab == "login" then order = { "acc", "pass" }
@@ -1779,7 +1746,7 @@ end
 local function playReleaseSfx(kind)
     if type(kind) ~= "string" then SFX.play("tap") return end
     if kind == "sys_pin_d" or kind == "sys_lock_now" or kind == "set_cycle_theme" or kind == "set_cycle_sfx" or kind == "set_lock" then
-        return -- 这些动作自带专属音效，避免重复叠加
+        return
     elseif kind == "sys_open_app" or kind == "sys_open_node_card" then
         SFX.play("open")
     elseif kind == "sys_go_home" or kind:find("back") or kind:find("cancel") then
@@ -1790,7 +1757,6 @@ local function playReleaseSfx(kind)
         SFX.play("tap")
     end
 end
-
 
 local function injectCharToCurrent(ch)
     if type(ch) ~= "string" or #ch == 0 then return false end
@@ -1882,7 +1848,6 @@ local function executeHit(hb)
     local k, v = hb.kind, hb.val
     playReleaseSfx(k)
 
-    -- 系统与通用按钮
     if k == "sys_lock_now" then lockNow() return true
     elseif k == "sys_go_home" then goHome() return true
     elseif k == "sys_crash_reload" then AM.reloadAll() goHome() return true
@@ -1934,7 +1899,6 @@ local function executeHit(hb)
             S.setupLang = true
         end
         return true
-    -- 阶段 1：云端激活点击
     elseif k == "cld_tab" then
         S.cld.tab = v
         S.cld.focus = (v == "login") and "acc" or "user"
@@ -1950,7 +1914,6 @@ local function executeHit(hb)
     elseif k == "cld_clr_field" then S.cld[S.cld.focus] = "" return true
     elseif k == "cld_send_code" then doCloudSendCode() return true
     elseif k == "cld_submit" then doCloudSubmit() return true
-    -- 阶段 2：本地节点发现点击
     elseif k == "probe_skip" then
         S.probe.state = nil
         S.cfg.localPrompted = true
@@ -1978,7 +1941,6 @@ local function executeHit(hb)
             end
         end
         return true
-    -- 本地 MC ID 绑定点击
     elseif k == "sys_own_clr" then S.ownerInput = "" return true
     elseif k == "sys_own_pick" then S.ownerInput = v return true
     elseif k == "sys_own_submit" then submitOwner() return true
@@ -1998,7 +1960,6 @@ local function executeHit(hb)
         S.ownerMsg, S.ownerMsgCol = tr("own_hint"), colors.lightGray
         NET.send({ type = "req_players" })
         return true
-    -- PIN / OTP 键盘点击
     elseif k == "t2fa_d" then if #S.t2fa.input < 6 then S.t2fa.input = S.t2fa.input .. v SFX.play("pin", tonumber(v) or 0) end return true
     elseif k == "t2fa_clr" then S.t2fa.input = "" return true
     elseif k == "t2fa_del" then if #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) end return true
@@ -2036,8 +1997,6 @@ local function executeHit(hb)
     return false
 end
 
--- ================= [初始化上下文与主循环] =================
-
 local function initContext()
     NET.langProvider = function() return S.cfg.lang end
     ctx.cfg = S.cfg
@@ -2056,6 +2015,19 @@ local function initContext()
     ctx.enterWallMode = function(sc) return UI.enterWallMode(sc) end
     ctx.exitWallMode = function() UI.exitWallMode() end
     ctx.getWallConfig = function() return S.cfg.wall end
+    -- v11.4.0 影院与 4x3 集群扩展接口
+    ctx.suspendDisplay = function() UI.suspendDisplay() end
+    ctx.resumeDisplay = function() UI.resumeDisplay() end
+    ctx.isDisplaySuspended = function() return UI.suspended == true end
+    ctx.setCinemaActive = function(act) UI.setCinemaActive(act) end
+    ctx.setPrimaryMonitorSide = function(side)
+        S.cfg.primaryMonSide = (type(side) == "string" and side ~= "") and side or nil
+        saveCfg()
+        UI.setPrimaryMonitorPref(S.cfg.primaryMonSide)
+        if not UI.suspended and not UI.wallActive then
+            UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref, false)
+        end
+    end
     ctx.injectText = injectTextToCurrent
     ctx.injectKey = injectKeyToCurrent
     ctx.getActiveApp = function() return S.activeAppId or "desktop" end
@@ -2115,15 +2087,25 @@ local function renderBootSplash()
     UI.card(bx, cy, bw, 4, colors.cyan, colors.gray)
     b.setBackgroundColor(colors.gray)
     b.setCursorPos(bx + 2, cy + 1) b.setTextColor(colors.white) b.write(UI.center("STEALTH OS", bw - 3))
-    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.3.1 Aurora", bw - 3))
+    b.setCursorPos(bx + 2, cy + 2) b.setTextColor(colors.cyan)  b.write(UI.center("v11.4.0 Cinema", bw - 3))
     b.setBackgroundColor(colors.black)
     UI.bar(bx, cy + 5, bw, 0.75, colors.cyan)
     b.setCursorPos(1, h - 1) b.setTextColor(colors.lightGray) b.write(UI.center("Present By Bingkler", w))
     UI.endFrame()
 end
 
+local APP_FWD_EVENTS = {
+    websocket_success = true,
+    websocket_failure = true,
+    websocket_message = true,
+    websocket_closed  = true,
+    speaker_audio_empty = true,
+    cinema_audio_wake = true
+}
+
 function K.boot()
     loadCfg()
+    UI.setPrimaryMonitorPref(S.cfg.primaryMonSide)
     UI.setWallConfig(S.cfg.wall)
     UI.init(S.cfg.displayPref, S.cfg.scalePref)
     UI.applyTheme(S.cfg.theme)
@@ -2142,10 +2124,10 @@ function K.boot()
             startTablet2FA()
         elseif S.cfg.cloudActivated then
             if S.cfg.pin then
-            S.pinMode, S.pinMsg, S.pinMsgCol = "boot", tr("pin_enter"), colors.lightGray
-        elseif not S.cfg.localPrompted then
-            startLocalProbe(false)
-        end
+                S.pinMode, S.pinMsg, S.pinMsgCol = "boot", tr("pin_enter"), colors.lightGray
+            elseif not S.cfg.localPrompted then
+                startLocalProbe(false)
+            end
             if S.cfg.localNodeId and NET.hasModem then
                 NET.send({ type = "hello", needPlayers = false, cloudUser = S.cfg.cloudUser, cloudEmail = S.cfg.cloudEmail, t = os.epoch("utc") })
             end
@@ -2158,12 +2140,23 @@ function K.boot()
 
     while true do
         local ev, p1, p2, p3, p4 = os.pullEvent()
-        if ev == "peripheral" or ev == "peripheral_detach" then
+        if APP_FWD_EVENTS[ev] then
+            if S.activeAppId and not S.appCrash then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onEvent) == "function" then
+                    local ok, chg = pcall(app.onEvent, ctx, ev, p1, p2, p3, p4)
+                    if not ok then S.appCrash = { id = S.activeAppId, err = tostring(chg) } render()
+                    elseif chg then render() end
+                end
+            end
+        elseif ev == "peripheral" or ev == "peripheral_detach" then
             NET.invalidateModem()
             NET.ensureModem(true)
             SFX.invalidate()
             SFX.refresh()
-            if DEV.type == "tablet" and not UI.wallActive and not S.wallWiz then UI.standbySecondaryMonitors() end
+            if DEV.type == "tablet" and not UI.wallActive and not UI.suspended and not UI.cinemaActive and not S.wallWiz then
+                UI.standbySecondaryMonitors()
+            end
         elseif ev == "http_success" or ev == "http_failure" then
             if UPD.handleHttpEvent(ctx, ev, p1, p2) then
                 render()
@@ -2274,8 +2267,21 @@ function K.boot()
                         render()
                     end
                 end
-            elseif UI.monSide and p1 == UI.monSide then
-                -- 平时严格仅允许主屏操作，其他 3 块副屏触摸完全忽略
+            elseif UI.suspended and S.activeAppId and not S.appCrash then
+                -- 共享主屏让权期间：将外接屏触摸交给前台应用自行处理（如双击退回桌面 / 4x3 PPT 翻页）
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onMonitorTouch) == "function" then
+                    local ok, chg = pcall(app.onMonitorTouch, ctx, p1, p2, p3)
+                    if not ok then
+                        UI.setCinemaActive(false)
+                        UI.resumeDisplay()
+                        S.appCrash = { id = S.activeAppId, err = tostring(chg) }
+                        render()
+                    elseif chg then
+                        render()
+                    end
+                end
+            elseif UI.monSide and p1 == UI.monSide and (not UI.suspended) then
                 local hb = UI.hitTest(p2, p3)
                 if hb then
                     UI.setPressed(hb, true)
@@ -2286,8 +2292,14 @@ function K.boot()
                     executeHit(hb)
                     render()
                 end
+            elseif UI.cinemaActive and S.activeAppId and not S.appCrash then
+                local app = AM.get(S.activeAppId)
+                if app and type(app.onMonitorTouch) == "function" then
+                    local ok, chg = pcall(app.onMonitorTouch, ctx, p1, p2, p3)
+                    if ok and chg then render() end
+                end
             end
-        elseif ev == "monitor_resize" and UI.monSide and p1 == UI.monSide then
+        elseif ev == "monitor_resize" and UI.monSide and p1 == UI.monSide and (not UI.suspended) then
             if not UI.shouldIgnoreResize() then
                 UI.setupDisplay(S.cfg.displayPref, S.cfg.scalePref, true)
                 render()
@@ -2357,8 +2369,8 @@ function K.boot()
         elseif ev == "key" then
             if UI.pressed then UI.clearPressed() end
             if S.wallWiz then if p1 == keys.escape then cancelWallWizard() render() end
-            elseif DEV.type == "tablet" and p1 == keys.f2 then ctx.toggleDisplay() render()
-            elseif DEV.type == "tablet" and p1 == keys.f3 then ctx.cycleScale() render()
+            elseif DEV.type == "tablet" and p1 == keys.f2 and not UI.suspended then ctx.toggleDisplay() render()
+            elseif DEV.type == "tablet" and p1 == keys.f3 and not UI.suspended then ctx.cycleScale() render()
             elseif not S.setupLang and DEV.type == "tablet" and (not S.cfg.cloudActivated or not S.cfg.tabletBound) then
                 if p1 == keys.backspace and #S.t2fa.input > 0 then S.t2fa.input = S.t2fa.input:sub(1, -2) render()
                 elseif p1 == keys.enter and #S.t2fa.input == 6 then submitTablet2FA() render() end
@@ -2425,14 +2437,13 @@ function K.boot()
             end
         elseif ev == "timer" then
             if SFX.handleTimer(p1) then
-                -- 非阻塞多音阶旋律步进，无需重绘屏幕
+                -- 非阻塞旋律步进
             elseif p1 == uiTimer then
                 local needDraw = false
                 if UI.pressed and (now() - UI.pressed.at) > 1.8 then
                     UI.clearPressed()
                     needDraw = true
                 end
-                -- 验证码核验自动重试（防丢包卡超时）
                 if S.otpPending and isOtp(S.pinMode) then
                     local el = now() - S.otpPending.sentAt
                     if el >= 2.5 and S.otpPending.retries < 2 then
@@ -2463,9 +2474,8 @@ function K.boot()
                     S.deskMsg, S.deskMsgUntil = tr("loc_notfound"), now() + 3.0
                     needDraw = true
                 end
-                -- 智能按需重绘：仅在倒计时/探测/弹窗过期/桌面或本地实时页时刷新，静态界面零多余重绘
                 if needDraw or S.probe.state == "scanning" or isOtp(S.pinMode) or (DEV.type == "tablet" and not S.cfg.tabletBound) or (S.cld.cdUntil > now())
-                   or (S.deskMsg ~= nil) or (not S.activeAppId) or (S.auth.status == "active" and S.activeAppId ~= "snake") then
+                   or (S.deskMsg ~= nil) or (not S.activeAppId) or (S.activeAppId == "cinema") or (S.auth.status == "active" and S.activeAppId ~= "snake") then
                     if S.deskMsg and now() > S.deskMsgUntil then S.deskMsg = nil end
                     render()
                 end

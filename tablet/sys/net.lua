@@ -1,8 +1,8 @@
 -- ==========================================
--- Stealth OS v11.0.0 双通道网络模块
+-- Stealth OS v11.4.0 双通道网络模块
 -- 通道 1：本地 rednet (stealth_mon_v10) + Pocket Unlimited 原生 Modem 兼容直连层
---         自动绕过 CC: Tweaked rednet.open 对 multi_pocket_upgrade 的主类型限制，
---         与服务端 rednet 协议 100% 线级兼容，地下命令电脑无需任何改动
+--         + v11.4.0 多调制器并行引擎 (openAllModems / broadcastProtoAll / sendProtoAll)，
+--           支持有线网线集群 (4x3 影院/PPT 节点) 与无线末影调制器同时无冲突工作
 -- 通道 2：公网 HTTP / Cloudflare Workers (api.stealthos.tech)
 -- ==========================================
 
@@ -78,6 +78,23 @@ function NET.invalidateModem()
     NET.modemDirty = true
 end
 
+function NET.openAllModems()
+    local opened = false
+    for _, name in ipairs(peripheral.getNames()) do
+        local isM = (peripheral.hasType and peripheral.hasType(name, "modem")) or (peripheral.getType(name) == "modem")
+        if isM then
+            if rednet.isOpen(name) then
+                opened = true
+            else
+                local ok = pcall(rednet.open, name)
+                if ok and rednet.isOpen(name) then opened = true end
+            end
+        end
+    end
+    if NET.ensureModem() then opened = true end
+    return opened
+end
+
 function NET.ensureModem(forceRescan)
     if (not forceRescan) and (not NET.modemDirty) and NET.hasModem and NET.modem and NET.modemName then
         if NET.rawMode then
@@ -90,7 +107,6 @@ function NET.ensureModem(forceRescan)
                     if not o2 then pcall(NET.modem.open, CH_BROADCAST) end
                     return true
                 end
-                -- 跨维度/重装外设导致句柄失效，降级重新扫描
             else
                 return true
             end
@@ -123,7 +139,6 @@ function NET.ensureModem(forceRescan)
         return true
     end
 
-    -- Pocket Unlimited (multi_pocket_upgrade) 兼容模式：直接开启底层 Rednet 频段
     NET.rawMode = true
     local ch = myChannel()
     if type(m.isOpen) ~= "function" or not m.isOpen(ch) then pcall(m.open, ch) end
@@ -149,7 +164,6 @@ local function rawTransmit(targetId, msg)
     return rawTransmitProto(targetId, NET.PROTOCOL, msg)
 end
 
--- 通用点对点无线广播/直发（兼容标准调制器与 Pocket Unlimited，供【本地闪传】等应用免服务端使用）
 function NET.broadcastProto(proto, msg)
     if not NET.ensureModem() then return false end
     if NET.rawMode then
@@ -165,6 +179,25 @@ function NET.sendProto(targetId, proto, msg)
         return rawTransmitProto(targetId, proto, msg)
     end
     pcall(rednet.send, targetId, msg, proto)
+    return true
+end
+
+-- 同时覆盖有线 + 无线调制器（专供 4x3 影院与集群 PPT 节点控制）
+function NET.broadcastProtoAll(proto, msg)
+    if not NET.openAllModems() then return false end
+    pcall(rednet.broadcast, msg, proto)
+    if NET.rawMode then
+        rawTransmitProto(nil, proto, msg)
+    end
+    return true
+end
+
+function NET.sendProtoAll(targetId, proto, msg)
+    if not NET.openAllModems() then return false end
+    pcall(rednet.send, targetId, msg, proto)
+    if NET.rawMode then
+        rawTransmitProto(targetId, proto, msg)
+    end
     return true
 end
 
@@ -192,7 +225,6 @@ function NET.probe()
     return true
 end
 
--- 解析 Pocket Unlimited 模式下的任意底层 Rednet 协议包（返回 senderId, payload, proto）
 function NET.unwrapProtoMessage(side, ch, replyCh, raw)
     if not NET.rawMode then return nil, nil, nil end
     if NET.modemName and side ~= NET.modemName then return nil, nil, nil end
@@ -230,7 +262,6 @@ function NET.markRx(sid, rttMs)
     end
 end
 
--- 宽容断连判定(15秒) + 三级信号品质：3=强(<4.5s) / 2=良(4.5-10s) / 1=弱(10-15s) / 0=断连(>15s)
 function NET.sigInfo()
     local age = (NET.lastRx > 0) and (now() - NET.lastRx) or 999
     local sp = ({ "|", "/", "-", "\\" })[(NET.rxBeat % 4) + 1]
@@ -240,7 +271,6 @@ function NET.sigInfo()
     else return false, sp, 0, NET.rttMs end
 end
 
--- 广播重连发包（用于本地节点疑似断连/切换ID时的自动重寻）
 function NET.broadcastLocal(msg)
     if not NET.ensureModem(true) then return false end
     msg.lang = NET.langProvider()
@@ -286,9 +316,6 @@ function NET.httpGetJson(url, headers)
     return true, code, data, ms
 end
 
--- 纯 ASCII \uXXXX JSON 字符串转义器
--- 注意：CC: Tweaked Unicode Support 模组下 #str 返回的是字符数而非 UTF-8 字节数，
--- 因此严禁使用 n = #str 作为循环上界，必须像 UI.uchars 一样读取 str:byte(i) 直到 nil！
 local function jsonEscapeAscii(str)
     str = tostring(str or "")
     local out = {}
@@ -404,7 +431,6 @@ function NET.toJsonAscii(val)
     return serializeJsonAscii(val, 0)
 end
 
--- 异步非阻塞 HTTP 请求（payload ~= nil 时自动纯 ASCII JSON POST，彻底不卡 UI/输入法）
 function NET.httpRequestAsync(url, payload, headers)
     if not NET.httpEnabled() or type(http.request) ~= "function" then
         return false, "HTTP disabled"

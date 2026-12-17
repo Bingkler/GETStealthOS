@@ -1,11 +1,13 @@
 -- ==========================================
--- Stealth OS v11.3.1 UI (QuadWall 2x2 拼接巨幕) 渲染引擎 (Pocket + Tablet 大屏自适应) ("Aurora Tactile")
+-- Stealth OS v11.4.0 UI 渲染引擎 (QuadWall 2x2 + 4x3 Cinema 主屏让权/收回) ("Aurora Tactile")
 -- 升级亮点：
 --   1. 四套内置高级调色板主题（午夜 Midnight / 极光 Aurora / 赛博 Cyber / 经典 Classic）
---   2. 全系统按钮/磁贴/列表行【按压反馈引擎】（按下高亮变色 -> 拖出取消 -> 松手触发），
---      内置与所有第三方应用无需修改代码即可自动获得触感按压反馈
---   3. UTF-8 uchars 160 条高频缓存池，显著降低每帧 Lua 渲染 CPU 开销
---   4. 顶栏升级三级信号品质指示灯 + 静音状态标识
+--   2. 全系统按钮/磁贴/列表行【按压反馈引擎】
+--   3. v11.4.0 新增 suspendDisplay() / resumeDisplay() 与 cinemaActive 保护锁：
+--      - 共享主屏模式 (1+11) 放映影院或 4x3 PPT 时，平板优雅让出外接主屏、自动将控制 HUD
+--        退回主控电脑自带终端，绝不与渲染节点争抢屏幕或覆盖调色板；退出后秒速收回并重绘桌面
+--      - 独立控屏模式 (12+1) 放映时，cinemaActive 锁定防止误熄黑同网线上的 12 块影院屏
+--      - 支持 primaryMonPref 永久锁定平板日常主屏外设名
 -- ==========================================
 
 local DEV = require("sys.device")
@@ -17,82 +19,84 @@ local UI = {
     parent = nil,
     mon = nil,
     monSide = nil,
+    primaryMonPref = nil, -- 显式锁定的平板主屏外设名 (e.g. "monitor_3" 或 "right")
     displayPref = "auto",
-    scalePref = "auto", -- "auto" | 1.0 | 1.5 | 2.0 | 2.5
+    scalePref = "auto",   -- "auto" | 1.0 | 1.5 | 2.0 | 2.5
     curScale = 1.0,
     appScaleOverride = nil,
     ignoreResizeUntil = 0,
     autoScaleCache = {},
-    wall = nil,        -- { tl, tr, bl, br, primary = "bl" }
+    wall = nil,           -- { tl, tr, bl, br, primary = "bl" }
     wallActive = false,
+    suspended = false,    -- true = 共享主屏已让权给影院/4x3 PPT 节点，UI 改渲染至本机终端
+    cinemaActive = false, -- true = 4x3 影院/PPT 活跃中，禁止 standbySecondaryMonitors 误熄屏
     SCALES = { "auto", 1.0, 1.5, 2.0, 2.5 },
     isTablet = (DEV.type == "tablet"),
     hitboxes = {},
     ucharMode = "byte_nil",
     theme = "midnight",
     THEMES = { "midnight", "aurora", "cyber", "classic" },
-    pressed = nil,      -- { x1, x2, y1, y2, kind, val, active, customPainted, at }
+    pressed = nil,
     frameCount = 0
 }
 
 local PALETTES = {
     midnight = {
-        [colors.black]     = 0x0A0E17, -- 深邃午夜黑底
-        [colors.gray]      = 0x172033, -- 磨砂暗蓝灰卡片
-        [colors.brown]     = 0x283550, -- 抬升卡片 / 柔和边框
-        [colors.lightGray] = 0x8B9BB8, -- 柔和冷灰次级字
-        [colors.white]     = 0xF1F5F9, -- 柔白主文字
-        [colors.blue]      = 0x2563EB, -- 现代皇家蓝
-        [colors.lightBlue] = 0x38BDF8, -- 晴空高光蓝
-        [colors.cyan]      = 0x06B6D4, -- 电光青
-        [colors.lime]      = 0x22C55E, -- 翡翠绿
-        [colors.green]     = 0x15803D, -- 松林绿
-        [colors.yellow]    = 0xFACC15, -- 琥珀暖金
-        [colors.orange]    = 0xF97316, -- 落日活力橙
-        [colors.red]       = 0xEF4444, -- 珊瑚警示红
-        [colors.magenta]   = 0xEC4899, -- 玫瑰洋红
-        [colors.purple]    = 0x8B5CF6, -- 极光紫
-        [colors.pink]      = 0xF472B6  -- 樱花粉
+        [colors.black]     = 0x0A0E17,
+        [colors.gray]      = 0x172033,
+        [colors.brown]     = 0x283550,
+        [colors.lightGray] = 0x8B9BB8,
+        [colors.white]     = 0xF1F5F9,
+        [colors.blue]      = 0x2563EB,
+        [colors.lightBlue] = 0x38BDF8,
+        [colors.cyan]      = 0x06B6D4,
+        [colors.lime]      = 0x22C55E,
+        [colors.green]     = 0x15803D,
+        [colors.yellow]    = 0xFACC15,
+        [colors.orange]    = 0xF97316,
+        [colors.red]       = 0xEF4444,
+        [colors.magenta]   = 0xEC4899,
+        [colors.purple]    = 0x8B5CF6,
+        [colors.pink]      = 0xF472B6
     },
     aurora = {
-        [colors.black]     = 0x071217, -- 极光深海黑底
-        [colors.gray]      = 0x10242D, -- 极光松石暗灰卡片
-        [colors.brown]     = 0x1C3B48, -- 抬升冰青卡片 / 按压底
-        [colors.lightGray] = 0x88B4C2, -- 柔和冰灰次级字
-        [colors.white]     = 0xF0FDFA, -- 极光雪白
-        [colors.blue]      = 0x0284C7, -- 深海极光蓝
-        [colors.lightBlue] = 0x38BDF8, -- 冰川亮蓝
-        [colors.cyan]      = 0x14F1D9, -- 极光薄荷青
-        [colors.lime]      = 0x34D399, -- 极光翡翠绿
-        [colors.green]     = 0x0F766E, -- 暗松青绿
-        [colors.yellow]    = 0xFDE047, -- 晨光亮金
-        [colors.orange]    = 0xFB923C, -- 暖珊瑚橙
-        [colors.red]       = 0xF43F5E, -- 极光玫红
-        [colors.magenta]   = 0xE879F9, -- 极光紫粉
-        [colors.purple]    = 0x818CF8, -- 极光星靛紫
-        [colors.pink]      = 0xF9A8D4  -- 柔粉
+        [colors.black]     = 0x071217,
+        [colors.gray]      = 0x10242D,
+        [colors.brown]     = 0x1C3B48,
+        [colors.lightGray] = 0x88B4C2,
+        [colors.white]     = 0xF0FDFA,
+        [colors.blue]      = 0x0284C7,
+        [colors.lightBlue] = 0x38BDF8,
+        [colors.cyan]      = 0x14F1D9,
+        [colors.lime]      = 0x34D399,
+        [colors.green]     = 0x0F766E,
+        [colors.yellow]    = 0xFDE047,
+        [colors.orange]    = 0xFB923C,
+        [colors.red]       = 0xF43F5E,
+        [colors.magenta]   = 0xE879F9,
+        [colors.purple]    = 0x818CF8,
+        [colors.pink]      = 0xF9A8D4
     },
     cyber = {
-        [colors.black]     = 0x0D061A, -- 赛博暗夜紫黑底
-        [colors.gray]      = 0x1E1138, -- 赛博深紫卡片
-        [colors.brown]     = 0x341E5E, -- 赛博高亮紫边框
-        [colors.lightGray] = 0xA78BFA, -- 薰衣草紫灰
-        [colors.white]     = 0xFDF4FF, -- 霓虹柔白
-        [colors.blue]      = 0x6366F1, -- 电光靛蓝
-        [colors.lightBlue] = 0x00F0FF, -- 激光赛博青
-        [colors.cyan]      = 0x00E5FF, -- 霓虹青
-        [colors.lime]      = 0x39FF14, -- 荧光赛博绿
-        [colors.green]     = 0x10B981, -- 翡翠绿
-        [colors.yellow]    = 0xFFE600, -- 高能霓虹黄
-        [colors.orange]    = 0xFF6B00, -- 赛博烈橙
-        [colors.red]       = 0xFF2A6D, -- 赛博霓虹桃红
-        [colors.magenta]   = 0xFF2E97, -- 荧光洋红
-        [colors.purple]    = 0xC026D3, -- 电子亮紫
-        [colors.pink]      = 0xFF77E9  -- 霓虹粉
+        [colors.black]     = 0x0D061A,
+        [colors.gray]      = 0x1E1138,
+        [colors.brown]     = 0x341E5E,
+        [colors.lightGray] = 0xA78BFA,
+        [colors.white]     = 0xFDF4FF,
+        [colors.blue]      = 0x6366F1,
+        [colors.lightBlue] = 0x00F0FF,
+        [colors.cyan]      = 0x00E5FF,
+        [colors.lime]      = 0x39FF14,
+        [colors.green]     = 0x10B981,
+        [colors.yellow]    = 0xFFE600,
+        [colors.orange]    = 0xFF6B00,
+        [colors.red]       = 0xFF2A6D,
+        [colors.magenta]   = 0xFF2E97,
+        [colors.purple]    = 0xC026D3,
+        [colors.pink]      = 0xFF77E9
     }
 }
 
--- UTF-8 高频分词环形缓存池（避免每帧反复拆解相同 UI 标签字符串）
 local ucCache = {}
 local ucOrder = {}
 local UC_CACHE_MAX = 160
@@ -101,7 +105,8 @@ local function setPalRgb(col, r, g, b)
     if UI.buf and UI.buf.setPaletteColor then
         pcall(UI.buf.setPaletteColor, col, r, g, b)
     end
-    if UI.parent and UI.parent.setPaletteColor then
+    -- 处于共享主屏让权状态 (suspended) 时，严禁向外部 monitor 写调色板，防止干扰影院节点！
+    if (not UI.suspended) and UI.parent and UI.parent.setPaletteColor then
         pcall(UI.parent.setPaletteColor, col, r, g, b)
     end
     if term.setPaletteColor then
@@ -134,6 +139,18 @@ function UI.listColorMonitors()
     return list
 end
 
+function UI.setPrimaryMonitorPref(side)
+    if type(side) == "string" and side ~= "" then
+        UI.primaryMonPref = side
+    else
+        UI.primaryMonPref = nil
+    end
+end
+
+function UI.setCinemaActive(active)
+    UI.cinemaActive = (active == true)
+end
+
 function UI.setWallConfig(cfg)
     if type(cfg) == "table" and cfg.tl and cfg.tr and cfg.bl and cfg.br then
         local pk = cfg.primary
@@ -162,9 +179,9 @@ function UI.getWallMonitors()
     return res, 4
 end
 
--- 将所有非主屏的副显示器彻底熄屏黑底并关闭闪烁光标（平时仅允许主屏显示与操作）
+-- 将所有非主屏的副显示器彻底熄屏黑底并关闭闪烁光标（平时仅允许主屏显示与操作；影院/4x3 PPT 活跃期间跳过！）
 function UI.standbySecondaryMonitors()
-    if DEV.type ~= "tablet" or UI.wallActive then return end
+    if DEV.type ~= "tablet" or UI.wallActive or UI.suspended or UI.cinemaActive then return end
     for _, item in ipairs(UI.listColorMonitors()) do
         if item.side ~= UI.monSide then
             local m = item.mon
@@ -181,12 +198,22 @@ end
 
 local function findColorMonitor()
     if DEV.type ~= "tablet" then return nil, nil end
-    -- 若已配置 2x2 拼接墙，始终强制锁定用户指定的主屏，绝不飘到别的副屏！
+    -- 优先 1：显式锁定的平板主屏 (primaryMonPref)
+    if type(UI.primaryMonPref) == "string" and UI.primaryMonPref ~= "" then
+        local pm = isColorMonitorSide(UI.primaryMonPref)
+        if pm then return pm, UI.primaryMonPref end
+    end
+    -- 优先 2：已配置 2x2 拼接墙时，锁定用户指定的主屏
     if type(UI.wall) == "table" then
         local pk = UI.wall.primary or "bl"
         local pSide = UI.wall[pk]
         local pm = isColorMonitorSide(pSide)
         if pm then return pm, pSide end
+    end
+    -- 优先 3：直贴本机六面的独立显示器优先于网线上的 monitor_X（兼容 12+1 独立控屏架构）
+    for _, side in ipairs({ "front", "back", "left", "right", "top", "bottom" }) do
+        local dm = isColorMonitorSide(side)
+        if dm then return dm, side end
     end
     local best, bestSide, bestArea = nil, nil, 0
     for _, item in ipairs(UI.listColorMonitors()) do
@@ -198,12 +225,12 @@ local function findColorMonitor()
 end
 
 local function drawHostMirrorNotice()
-    if not UI.monSide then return end
+    if not UI.monSide or UI.suspended then return end
     term.setBackgroundColor(colors.black)
     term.setTextColor(colors.cyan)
     term.clear()
     term.setCursorPos(2, 2)
-    term.write("STEALTH OS TABLET v11.3.1")
+    term.write("STEALTH OS TABLET v11.4.0")
     term.setCursorPos(2, 4)
     term.setTextColor(colors.lime)
     term.write("Display -> Monitor [" .. tostring(UI.monSide) .. "] (" .. tostring(UI.w) .. "x" .. tostring(UI.h) .. ")")
@@ -234,15 +261,40 @@ local function applyMonScaleSafe(mon, targetScale)
     if cur and math.abs(cur - targetScale) < 0.01 then
         return false
     end
-    -- 标记 0.85 秒内忽略自己调用 setTextScale 引发的 monitor_resize 事件，彻底根治无限闪屏死循环
     UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 0.85
     pcall(mon.setTextScale, targetScale)
     return true
 end
 
+-- 共享主屏模式让权：暂停向外部显示器输出，改为在主控电脑自带终端绘制控制界面
+function UI.suspendDisplay()
+    if UI.suspended then return end
+    UI.suspended = true
+    UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 1.5
+    UI.parent = term.current()
+    UI.w, UI.h = UI.parent.getSize()
+    UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
+    UI.applyTheme(UI.theme)
+end
+
+-- 共享主屏模式收回：重新接管平板外接主屏并恢复缩放与主题调色板
+function UI.resumeDisplay()
+    if not UI.suspended then return end
+    UI.suspended = false
+    UI.ignoreResizeUntil = (os.epoch("utc") / 1000) + 1.5
+    UI.setupDisplay(UI.displayPref, UI.scalePref, false)
+end
+
 function UI.setupDisplay(pref, scalePref, forceProbe)
     if pref == "auto" or pref == "builtin" then UI.displayPref = pref end
     if scalePref ~= nil then UI.scalePref = scalePref end
+    if UI.suspended then
+        UI.parent = term.current()
+        UI.w, UI.h = UI.parent.getSize()
+        UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
+        UI.applyTheme(UI.theme)
+        return
+    end
     local mon, side = nil, nil
     if DEV.type == "tablet" and UI.displayPref ~= "builtin" then
         mon, side = findColorMonitor()
@@ -303,7 +355,7 @@ function UI.setupDisplay(pref, scalePref, forceProbe)
     UI.applyTheme(UI.theme)
     UI.buf = window.create(UI.parent, 1, 1, UI.w, UI.h, false)
     UI.applyTheme(UI.theme)
-    if not UI.wallActive then UI.standbySecondaryMonitors() end
+    if not UI.wallActive and not UI.cinemaActive then UI.standbySecondaryMonitors() end
     if UI.monSide then drawHostMirrorNotice() end
 end
 
@@ -370,15 +422,13 @@ function UI.detectCharMode()
     UI.ucharMode = "byte_nil"
 end
 
-
 function UI.setAppScale(sc)
     if sc == UI.appScaleOverride then return end
     UI.appScaleOverride = (type(sc) == "number" and sc >= 0.5 and sc <= 5.0) and sc or nil
-    if DEV.type == "tablet" and UI.monSide then
+    if DEV.type == "tablet" and UI.monSide and not UI.suspended then
         UI.setupDisplay(UI.displayPref, UI.scalePref)
     end
 end
-
 
 function UI.enterWallMode(scale)
     local wm, cnt = UI.getWallMonitors()
@@ -393,7 +443,6 @@ function UI.enterWallMode(scale)
             applyMonScaleSafe(m, sc)
         end)
     end
-    -- 主屏缓冲区同步调整到目标缩放尺寸（供主屏悬浮控制条复用）
     if UI.mon then
         UI.curScale = sc
         UI.w, UI.h = UI.mon.getSize()
@@ -420,7 +469,6 @@ function UI.uchars(str)
     str = tostring(str or "")
     local cached = ucCache[str]
     if cached then
-        -- 返回浅拷贝，避免外部 table.remove 污染缓存
         local cp = {}
         for i = 1, #cached do cp[i] = cached[i] end
         return cp
@@ -502,8 +550,6 @@ function UI.pushWrapped(lines, prefix, text, col, maxW)
     end
 end
 
--- ================= [全系统按压态管理] =================
-
 function UI.setPressed(hb, active)
     if not hb then UI.pressed = nil return end
     UI.pressed = {
@@ -544,7 +590,6 @@ function UI.beginFrame()
     return UI.buf, UI.w, UI.h
 end
 
--- 通用卡片/列表行按压反馈叠加层（让所有第三方应用的自定义 addHit 区域也自动获得触感按压高亮）
 local function applyGenericPressOverlay()
     local p = UI.pressed
     if not p or not p.active or p.customPainted then return end
@@ -565,7 +610,6 @@ local function applyGenericPressOverlay()
                     local segTxt = table.concat(chs, "", x1, x2)
                     local segFg = fg:sub(x1, x2)
                     local segBg = bg:sub(x1, x2)
-                    -- 将暗灰('7')/纯黑('f')背景抬升为柔和亮蓝灰('c' = brown)，左侧竖条点亮为琥珀金('4' = yellow)
                     local newBg = segBg:gsub("[7f]", "c")
                     if x2 > x1 then
                         newBg = "4" .. newBg:sub(2)
@@ -592,7 +636,6 @@ function UI.addHit(x1, x2, y1, y2, kind, val)
 end
 
 function UI.hitTest(x, y)
-    -- 逆序匹配：后绘制的上层浮层/角标按钮优先命中
     for i = #UI.hitboxes, 1, -1 do
         local hb = UI.hitboxes[i]
         if y >= hb.y1 and y <= hb.y2 and x >= hb.x1 and x <= hb.x2 then
@@ -625,8 +668,6 @@ function UI.btn(x, y, lbl, bg, fg, kind, val)
     UI.addHit(x, x2, y, y, kind, val)
 end
 
-
--- 粗大触控块按钮（2~3 行高，专为平板大屏轻松点击打造，自带完整矩形按压反馈）
 function UI.bigBtn(x, y, bw, bh, lbl, bg, fg, kind, val)
     bh = math.max(1, bh or 3)
     local b = UI.buf
@@ -748,7 +789,6 @@ function UI.footerBar(bg)
     b.setBackgroundColor(colors.black)
 end
 
--- 现代化分体色条暗色卡片（Split-Accent Card + 触感按压凹陷高光）
 function UI.smallTile(x, y, tw, bg, icFg, ttFg, sbFg, icon, title, sub, badgeTxt, badgeCol, kind, val)
     local b = UI.buf
     local x2, y2 = x + tw - 1, y + 2
@@ -767,7 +807,6 @@ function UI.smallTile(x, y, tw, bg, icFg, ttFg, sbFg, icon, title, sub, badgeTxt
         b.setCursorPos(x, y + 1) b.setTextColor(colors.black) b.write(UI.center(title, tw))
         b.setCursorPos(x, y + 2) b.setTextColor(colors.red)   b.write(UI.center(badgeTxt or sub, tw))
     elseif pressed then
-        -- 按压态：顶部图标条亮白高光 + 左侧金黄高亮条 + 卡片主体抬升至 brown + 标题亮金
         b.setCursorPos(x, y)
         b.setBackgroundColor(colors.white)
         b.setTextColor(isDisabled and colors.gray or colors.black)
